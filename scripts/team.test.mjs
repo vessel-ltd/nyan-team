@@ -96,6 +96,28 @@ test('candidates and pending print member text inside a data fence; no SendMessa
   // ★ a subagent's card says so on its head line (outside the member's data)
   const sub = formatPending([{ member: 'm1', ref: 'r0123456789', tool: 'AskUserQuestion', summary: 'q', mayAnswer: true, subagent: true }])
   assert.match(sub.split('\n')[0], /r0123456789  AskUserQuestion (\(from a subagent\)|（サブエージェントから）)/)
+  // ★ a long card listed in part says how to read it whole, outside the member's data (2026-12-14)
+  const long = formatPending([{ member: 'm1', ref: 'r0123456789', tool: 'Bash', summary: 'head', mayAnswer: true, long: 9000 }])
+  assert.match(long.split('<<<')[0], /9000[\s\S]*nyan team pending m1 r0123456789/)
+  assert.doesNotMatch(formatPending([{ member: 'm1', ref: 'r0123456789', tool: 'Bash', summary: 'x', mayAnswer: false, clipped: true, long: 9 }]), /nyan team pending m1/)
+  assert.doesNotMatch(formatPending([{ member: 'm1', ref: 'r0123456789', tool: 'ExitPlanMode', summary: 'x', mayAnswer: false, why: 'plan', long: 9000 }]), /nyan team pending m1/)
+})
+
+test('★ pending <member> <ref> needs both, the ref in its own form (2026-12-14)', async () => {
+  // ★ As a Claude session with a private state folder (not this test runner's own session / codex review)
+  const d = mkdtempSync(join(tmpdir(), 'nr-teamcli-'))
+  chmodSync(d, 0o700)
+  const errs = []
+  try {
+    for (const args of [['pending', 'm1'], ['pending', 'm1', 'rX'], ['pending', 'm1', 'r0123456789;x'], ['pending', 'm1', 'r0123456789', '--json']]) {
+      errs.length = 0
+      const code = await main(args, { env: { NYAN_REMOTE_STATE_DIR: d }, err: (s) => errs.push(s), out: () => {}, caller: { tool: 'claude', sessionId: 'lead-x', pid: process.pid } })
+      assert.equal(code, 2, args.join(' '))
+      assert.match(errs.join('\n'), /nyan team pending \[<member> <r…>\]/)
+    }
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
 })
 
 for (const lang of ['en', 'ja']) test(`★ limits show each window with its reset time and how old the reading is (${lang} / 2026-11-19)`, (t) => {

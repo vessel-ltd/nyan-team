@@ -778,8 +778,59 @@ export function releaseGrantWait(team: Team, sessionId: string | undefined): voi
   if (st !== undefined && st !== 'waiting') clearWaitingAtGrant(team, sessionId)
 }
 
-/** How much of a card's input the leader is shown; longer ⇒ the human answers it */
-export const INPUT_SHOW_MAX = 8000
+/**
+ * How much of a card's input the leader is shown (`nyan team pending`); longer ⇒ the human answers it.
+ * ★ Larger than the phone card's full text (8,000 / `permission.ts` `DETAIL_MAX`, 2026-12-14 / user decision): a Codex
+ *   member's edit is often one heredoc of 8,000+ characters, and every such card went to the human. ⚠️ One card shown
+ *   whole (`nyan team pending <member> <ref>`) stays under Claude Code's 30,000-character Bash output. ⚠️ Not unlimited:
+ *   the lead reads all of it (tokens), and a member PC sends its list in one relay frame (`teamPeer.ts` budget).
+ */
+export const INPUT_SHOW_MAX = 24_000
+
+/**
+ * ★ How much of a card's input a notice carries inline. A longer one is named, and the leader reads it whole with
+ *   `nyan team pending` (a notice is typed or queued into the lead: one send is at most 64 KiB, `MAX_SEND_BYTES`)
+ */
+export const NOTICE_INPUT_MAX = 8000
+
+/**
+ * ★ Whether a notice carries the card's input inline. Measured as it is printed (`revealed`: a hidden character becomes
+ *   `[U+XXXX]`, up to 8 times longer / codex review: 7,100 characters grew to 27,000 and a PC's relay cut the ref off)
+ */
+export function inlineInNotice(info: PermissionRequest): boolean {
+  return revealed(cardText(info).text).length <= NOTICE_INPUT_MAX
+}
+
+/**
+ * ★★ The long cards each team's leader has been given whole in a `nyan team pending` listing, by ref (codex review,
+ *   2026-12-14): a notice without the input still names the ref, so without this the leader could answer straight from
+ *   the notice, never having read it. Memory only, like the teams; bounded (the oldest go first).
+ */
+const listedWhole = new WeakMap<Team, Set<string>>()
+export function noteListed(team: Team, info: PermissionRequest): void {
+  let set = listedWhole.get(team)
+  if (!set) listedWhole.set(team, (set = new Set()))
+  const ref = cardRef(info)
+  set.delete(ref)
+  set.add(ref)
+  while (set.size > 500) set.delete(set.values().next().value as string)
+}
+/** ★ The leader has seen this card's input: in its notice, or whole in a listing (`noteListed`) */
+export function leaderHasSeen(team: Team, info: PermissionRequest): boolean {
+  return inlineInNotice(info) || listedWhole.get(team)?.has(cardRef(info)) === true
+}
+
+/** ★ A card's input in a notice to the leader: inline when short, else where to read it whole (`NOTICE_INPUT_MAX`) */
+export function noticeInput(member: TeamMember, info: PermissionRequest): string {
+  const shown = cardText(info).text
+  if (inlineInNotice(info)) return asMemberData(member, shown, Number.POSITIVE_INFINITY)
+  // ★ Its length as printed, as `nyan team pending` says it (agy review)
+  const printedLength = revealed(shown).length
+  return t(
+    `（入力が長いので（${printedLength} 文字）ここには載せていません。答える前に nyan team pending ${member.name} ${cardRef(info)} で全体を読んでください）`,
+    `(The input is long (${printedLength} characters), so it is not shown here: read it whole with nyan team pending ${member.name} ${cardRef(info)} before answering.)`,
+  )
+}
 
 /**
  * ★★ What the leader reads to judge a card (codex review r9, high #3): a Claude card's **whole tool input** (a
@@ -799,7 +850,17 @@ export function cardText(info: PermissionRequest): { text: string; clipped: bool
     json = undefined
   }
   if (json === undefined) return { text: `${info.detail ?? info.summary}${where}`, clipped: true }
-  if (json.length > INPUT_SHOW_MAX) return { text: `${json.slice(0, INPUT_SHOW_MAX)}\n…${where}`, clipped: true }
+  // ★ Measured as it is printed (`revealed`: a hidden character becomes `[U+XXXX]`), with its directory, so the member PC
+  //   and the lead's PC agree on what fits, and one card stays under a Bash output limit (agy review). ⚠️ Marking never
+  //   shortens a text: a longer one is cut before it is marked (a hook input can be megabytes / agy review)
+  // ★ A question's numbered options are printed under it too (codex review: 21,121 characters of input printed 41,469)
+  const asked =
+    info.interaction?.kind === 'question'
+      ? info.interaction.questions.map((q) => [q.question, ...q.options.map((o) => `${o.label} — ${o.description ?? ''}`)].join('\n    ')).join('\n')
+      : ''
+  if (json.length + where.length + asked.length > INPUT_SHOW_MAX || revealed(json + where + asked).length > INPUT_SHOW_MAX) {
+    return { text: `${json.slice(0, INPUT_SHOW_MAX)}\n…${where}`, clipped: true }
+  }
   return { text: `${json}${where}`, clipped: !!info.detailClipped && info.cwd !== undefined && info.cwd.length >= 1000 }
 }
 
@@ -849,8 +910,9 @@ export function announceToLeader(info: PermissionRequest): Promise<boolean> {
         `[nyan-team] ${found.member.name} が承認を待っています（${oneLineData(info.toolName)}）${fromSubagent(info)}`,
         `[nyan-team] ${found.member.name} is waiting for an approval (${oneLineData(info.toolName)})${fromSubagent(info)}`,
       ),
-      // ★ The whole input the leader may answer (already bounded by `cardText`; never cut again / r10 medium #1)
-      asMemberData(found.member, cardText(info).text, Number.POSITIVE_INFINITY),
+      // ★ The whole input the leader may answer (already bounded by `cardText`; never cut again / r10 medium #1), or,
+      //   when long, where to read it whole (`noticeInput`)
+      noticeInput(found.member, info),
       howToAnswer(found.member, info),
     ]
     // ⚠️ Checked again right before the bytes go out: still a member, the card still waits, still the leader's (r6 medium #3)
@@ -990,7 +1052,7 @@ function cardsChangedFor(tool: 'codex' | 'agy', deps: AnnounceDeps): void {
               `[nyan-team] ${found.member.name}（${toolTag(found.member)}）が承認を待っています（${oneLineData(now.toolName)}）${fromSubagent(now)}`,
               `[nyan-team] ${found.member.name} (${toolTag(found.member)}) is waiting for an approval (${oneLineData(now.toolName)})${fromSubagent(now)}`,
             ),
-            asMemberData(found.member, cardText(now).text, Number.POSITIVE_INFINITY),
+            noticeInput(found.member, now),
             howToAnswer(found.member, now),
           ].join('\n'),
           () => ours() && cardStillLeaders(found.team, now),

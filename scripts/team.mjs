@@ -404,6 +404,9 @@ export function formatPending(list) {
       const verdict = p.mayAnswer ? t('（答えられる）', '(you may answer)') : t(`（人が答える: ${oneLine(p.why)}）`, `(the human answers: ${oneLine(p.why)})`)
       const flags = [
         p.clipped ? t('⚠️ 長すぎて全体を表示できません', '⚠️ too long to show whole') : '',
+        typeof p.long === 'number' && !p.clipped && p.mayAnswer === true
+          ? t(`⚠️ 長いので（${p.long} 文字）頭だけです。答える前に nyan team pending ${oneLine(p.member)} ${oneLine(p.ref)} で全体を読んでください`, `⚠️ long (${p.long} characters): only its head is shown. Read it whole with nyan team pending ${oneLine(p.member)} ${oneLine(p.ref)} before answering`)
+          : '',
         p.hidden ? t('⚠️ 見えない文字・向きの文字が [U+XXXX] で印になっています', '⚠️ invisible or direction characters are marked [U+XXXX]') : '',
       ].filter(Boolean)
       const codexNote =
@@ -432,7 +435,8 @@ export function helpText() {
   nyan team status                   自分のチーム（メンバーと上限）
   nyan team send <member> --file <f> メンバーに指示する（<text> を直接・- で標準入力からも）
   nyan team read <member> [--last n] メンバーの最近の発言を読む
-  nyan team pending                  メンバーの承認待ち
+  nyan team pending                  メンバーの承認待ち（長いものは頭だけ）
+  nyan team pending <member> <r…>    その承認の全体（長いものは、これで読んでから答える）
   nyan team approve <member> <r…> allow|deny [--choice <番号>|<質問>:<番号>] [--reason <文>]
   nyan team remove <member>          メンバーを外す
   nyan team disband [<team id>]      解散（人が端末から打つときは team id を付ける）
@@ -446,7 +450,8 @@ export function helpText() {
   nyan team status                   your team (members and their limits)
   nyan team send <member> --file <f> instruct a member (or <text> inline, or - for stdin)
   nyan team read <member> [--last n] read a member's recent messages
-  nyan team pending                  the members' waiting approvals
+  nyan team pending                  the members' waiting approvals (long ones: their head only)
+  nyan team pending <member> <r…>    that approval whole (read a long one this way before answering)
   nyan team approve <member> <r…> allow|deny [--choice <n>|<q>:<n>] [--reason <text>]
   nyan team remove <member>          remove a member
   nyan team disband [<team id>]      disband (from a plain terminal, give the team id)
@@ -759,14 +764,31 @@ async function run(cmd, rest, sock, caller, given, out, err) {
         res = await call(sock, 'GET', `/team/read${q({ ...who, member: pos[0], last: opts.last })}`)
         if (res.status === 200 && !json) return show(out, res.json.text)
         break
-      case 'pending':
-        res = await call(sock, 'GET', `/team/pending${q(who)}`)
+      case 'pending': {
+        // ★ `pending <member> <ref>`: that one card whole (a long one is answered only after this / docs/TEAM.md §4.5)
+        const [pm, pr] = pos
+        // ⚠️ One card shown whole is printed as text only (JSON escapes it to twice the length / codex review)
+        if ((pm !== undefined || pr !== undefined) && (!pm || !pr || !/^r[0-9a-f]{10}$/.test(pr) || json)) {
+          err('✗ nyan team pending [<member> <r…>]')
+          return 2
+        }
+        res = await call(sock, 'GET', `/team/pending${q(pm ? { ...who, member: pm, ref: pr } : who)}`)
+        if (pm && res.status === 200 && !json && Array.isArray(res.json.pending) && res.json.pending.length === 0) {
+          // ⚠️ Its PC not reached is said as such (codex review: "no waiting" hid it)
+          if (Array.isArray(res.json.unreachable) && res.json.unreachable.length) {
+            err(t(`✗ ${res.json.unreachable.map(oneLine).join(', ')} に繋がりません（${pm} の承認を見られません）`, `✗ Cannot reach ${res.json.unreachable.map(oneLine).join(', ')} (${pm}'s approvals cannot be seen)`))
+            return 1
+          }
+          err(t(`✗ ${pm} の ${pr} は待っていません（答え済み・ほかのメンバーのもの・番号の打ち間違い）`, `✗ ${pm} has no waiting ${pr} (answered, another member's, or mistyped)`))
+          return 1
+        }
         if (res.status === 200 && !json) {
           const unreachable = Array.isArray(res.json.unreachable) && res.json.unreachable.length ? `\n\n${t(`⚠️ 繋がらない PC: ${res.json.unreachable.map(oneLine).join(', ')}（その PC のメンバーの承認は見えていません）`, `⚠️ Unreachable PCs: ${res.json.unreachable.map(oneLine).join(', ')} (their members’ approvals are not shown)`)}` : ''
           const more = Array.isArray(res.json.more) && res.json.more.length ? `\n${t(`⚠️ まだあります: ${res.json.more.map(oneLine).join(', ')}（いくつか答えてから、もう一度 pending）`, `⚠️ More waiting: ${res.json.more.map(oneLine).join(', ')} (answer some, then run pending again)`)}` : ''
           return show(out, formatPending(res.json.pending) + unreachable + more)
         }
         break
+      }
       case 'approve': {
         // ★ Refs and option numbers only (r…, 2, 1:3): nothing the member wrote is ever typed into the leader's shell
         const [member, ref, behavior] = pos

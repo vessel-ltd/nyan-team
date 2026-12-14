@@ -40,7 +40,8 @@ import {
   type Team,
   type TeamTool,
 } from '../team.ts'
-import { endTeam, fromPeerPC, leaderSessionNow, teamDeps, tellLeader, toolTag } from '../teamHooks.ts'
+import { endTeam, fromPeerPC, leaderSessionNow, noteListed, teamDeps, tellLeader, toolTag } from '../teamHooks.ts'
+import type { PermissionRequest } from '../../../shared/types.ts'
 import {
   addInvite,
   BOOT_ID,
@@ -420,6 +421,8 @@ export async function peerSend(ctx: Ctx): Promise<unknown> {
 /** Under the tunnel's frame (256 KB) with room for the envelope and JSON escapes: counted in UTF-8 bytes */
 const READ_MAX_BYTES = 100_000
 const PENDING_MAX_BYTES = 150_000
+/** One card asked by its ref (still under the tunnel's 256 KiB frame with the envelope) */
+const ONE_CARD_MAX_BYTES = 220_000
 
 export async function peerRead(ctx: Ctx): Promise<unknown> {
   const body = await readJsonBody<PeerBody & { last?: unknown }>(ctx.req)
@@ -434,23 +437,51 @@ export async function peerRead(ctx: Ctx): Promise<unknown> {
 }
 
 export async function peerPending(ctx: Ctx): Promise<unknown> {
-  const body = await readJsonBody<PeerBody>(ctx.req)
+  const body = await readJsonBody<PeerBody & { ref?: unknown; member?: unknown }>(ctx.req)
   const team = hosted(ctx, body)
-  const r = await pendingOf(team)
+  const cards = new Map<object, PermissionRequest>()
+  // ★ One card whole by its ref (what the lead reads before answering a long one), or the listing (long ones in part)
+  const ref = typeof body.ref === 'string' && /^r[0-9a-f]{10}$/.test(body.ref) ? body.ref : undefined
+  const member = typeof body.member === 'string' ? body.member : undefined
+  const r = await pendingOf(team, ref !== undefined ? { ref, member, mark: (info, entry) => cards.set(entry, info) } : undefined)
   stillHosted(ctx, team)
   // ⚠️ Only cards of members still here (one taken out during the reads is not the lead's to see / codex review)
   const names = new Set(team.members.map((m) => m.name))
   const mine = r.pending.filter((p) => typeof p === 'object' && p !== null && names.has(String((p as { member?: unknown }).member)))
-  // ⚠️ Within one tunnel frame: the rest is counted, never dropped silently (a list too big for a frame hid them all / codex)
+  // ★ One card by its ref has the frame to itself (a question's options come with its input: agy review)
+  const out = withinFrame(mine, ref !== undefined ? ONE_CARD_MAX_BYTES : PENDING_MAX_BYTES)
+  // ★ Read by the lead: only a card asked by its ref that goes out whole in this frame (a stub or one left in `more` is
+  //   not / codex review: one too big for the frame was answered from its notice's ref)
+  for (const p of out.pending) {
+    const info = cards.get(p as object)
+    if (info) noteListed(team, info)
+  }
+  return out
+}
+
+/**
+ * ⚠️ Within one tunnel frame: the rest is counted, never dropped silently (a list too big for a frame hid them all / codex).
+ * ★ One card too big for what is left does not hide the smaller ones after it (a lead's view can be 24,000 characters
+ *   since 2026-12-14): it is counted in `more`, and comes when the others are answered.
+ */
+export function withinFrame(cards: readonly unknown[], max = PENDING_MAX_BYTES): { pending: unknown[]; more?: number } {
   const out: unknown[] = []
   let bytes = 0
-  for (const p of mine) {
-    const b = Buffer.byteLength(JSON.stringify(p), 'utf8')
-    if (bytes + b > PENDING_MAX_BYTES) break
+  for (const card of cards) {
+    let p = card
+    let b = Buffer.byteLength(JSON.stringify(p), 'utf8')
+    // ⚠️ A card that never fits alone is sent as a stub the human answers (agy review: it waited in `more` forever,
+    //    unseen by the lead). Never counted as read (`noteListed` marks only whole cards: the stub is a new object)
+    if (b > max && typeof p === 'object' && p !== null) {
+      const o = p as Record<string, unknown>
+      p = { member: o.member, memberTool: o.memberTool, ref: o.ref, tool: o.tool, summary: '…', clipped: true, mayAnswer: false, why: 'clipped', ...(typeof o.at === 'string' ? { at: o.at } : {}) }
+      b = Buffer.byteLength(JSON.stringify(p), 'utf8')
+    }
+    if (bytes + b > max) continue
     bytes += b
     out.push(p)
   }
-  return { pending: out, ...(out.length < mine.length ? { more: mine.length - out.length } : {}) }
+  return { pending: out, ...(out.length < cards.length ? { more: cards.length - out.length } : {}) }
 }
 
 /** ★ After an await: the team is still hosted for this peer (and the member still in it) */

@@ -619,9 +619,10 @@ export function mayLeaderAnswer(
   }
   if (req.toolName === 'ExitPlanMode' || req.interaction?.kind === 'plan') return { ok: false, reason: 'plan' }
   if (requiresInteraction(req.toolName) && !req.interaction) return { ok: false, reason: 'broken-question' }
-  // ⚠️⚠️ A command too long to show whole (the card and `nyan team pending` carry only its head): the leader would
-  //    approve what it has not read (codex review, high #3) ⇒ the human answers it
-  if (req.detailClipped) return { ok: false, reason: 'clipped' }
+  // ⚠️⚠️ A command too long to show whole is the human's (the leader would approve what it has not read / codex review,
+  //    high #3). ★ Judged by `teamHooks.ts` `leaderMay` on what the leader is shown (`cardText`: the exact input, up to
+  //    `INPUT_SHOW_MAX`), not by the phone card's `detailClipped`: the phone's full text stops at 8,000 characters, and
+  //    a Codex edit written as one heredoc passed it often (2026-12-14: 8,035 characters went to the human)
   return { ok: true, member }
 }
 

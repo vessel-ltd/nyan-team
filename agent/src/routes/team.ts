@@ -47,7 +47,7 @@ import {
 } from '../team.ts'
 import { BOOT_ID, peerGrant, peerRequest, type PeerRequest } from '../teamPeer.ts'
 import { remotePeers, removeRemote, wordsTaken } from '../teamPeerFlow.ts'
-import { fromPeerPC, oneLineData, TEAM_FRAME_CLOSE, TEAM_FRAME_MARK, TEAM_SENDER, agyInstructionSent, sendTag, agyStateNow, asMemberData, cardText, endTeam, soleProcessSync, indexStatusNow, leaderMay, leaderSessionNow, liveMember, memberUnique, ownsCard, revealed, cardRef, teamDeps, tellLeader } from '../teamHooks.ts'
+import { fromPeerPC, oneLineData, TEAM_FRAME_CLOSE, TEAM_FRAME_MARK, TEAM_SENDER, agyInstructionSent, sendTag, agyStateNow, asMemberData, cardText, INPUT_SHOW_MAX, inlineInNotice, leaderHasSeen, noteListed, endTeam, soleProcessSync, indexStatusNow, leaderMay, leaderSessionNow, liveMember, memberUnique, ownsCard, revealed, cardRef, teamDeps, tellLeader } from '../teamHooks.ts'
 import { agyDelivery, agyDeliveryMessage } from '../agy/cards.ts'
 import { AGY_DELIVERY_WAIT_MS, settledWithin } from './permission.ts'
 import { answerPermission, type AnswerBody } from './permission.ts'
@@ -1302,8 +1302,16 @@ export async function teamPending(ctx: Ctx): Promise<unknown> {
   // ★ One member only (the CLI's check before an answer): a member here never waits on another PC, and one elsewhere
   //   asks only its own PC (codex review: an agy lead's proof expired while a slow PC was asked)
   const only = ctx.url.searchParams.get('member') ?? undefined
+  // ★ One card whole, by its ref (with its member): what counts as read (`noteListed`); the CLI's check before an
+  //   answer names the member only, and the listing shows long cards in part — neither counts
+  const refAsked = ctx.url.searchParams.get('ref') ?? undefined
+  const ref = only !== undefined && refAsked !== undefined && /^r[0-9a-f]{10}$/.test(refAsked) ? refAsked : undefined
+  if (refAsked !== undefined && ref === undefined) throw new HttpError(400, t('ref は r で始まる 11 文字です（メンバーも付けて）', 'A ref is r and 10 hex digits (with its member).'))
   const onlyRemote = only !== undefined ? findRemote(team, only) : undefined
-  const here = only !== undefined && onlyRemote ? { pending: [] as unknown[] } : await pendingOf(team)
+  const here =
+    only !== undefined && onlyRemote
+      ? { pending: [] as unknown[] }
+      : await pendingOf(team, ref !== undefined ? { ref, member: only, mark: (info) => noteListed(team, info) } : undefined)
   // ★ Members on other PCs: their own agents list their cards (docs/TEAM.md §12). An unreachable PC is said, not hidden
   const out: unknown[] = [...here.pending]
   const unreachable: string[] = []
@@ -1316,7 +1324,7 @@ export async function teamPending(ctx: Ctx): Promise<unknown> {
     peersAsked.map(async (fp) => {
       const first = team.remote!.find((m) => m.peer === fp)!
       try {
-        const r = await forwardToPeer(team, first, { method: 'POST', path: '/peer/team/pending', body: {}, timeoutMs: 8_000 })
+        const r = await forwardToPeer(team, first, { method: 'POST', path: '/peer/team/pending', body: ref !== undefined ? { ref, member: only } : {}, timeoutMs: 8_000 })
         const list = (r as { pending?: unknown; more?: unknown }).pending
         // ★★ Rebuilt field by field here: B's answer is data, never spread as it came (2026-12-08 security review)
         if (Array.isArray(list)) for (const x of list) {
@@ -1330,7 +1338,48 @@ export async function teamPending(ctx: Ctx): Promise<unknown> {
       }
     }),
   )
-  return { pending: out, ...(unreachable.length ? { unreachable } : {}), ...(moreOn.length ? { more: moreOn } : {}) }
+  // ★ One card by its ref: that card only (a member PC too old to know `ref` answers with its whole list / agy review)
+  // ★ Only the listing printed to the lead is fitted (the CLI's own check before an answer needs every card of its
+  //   member, or a wrong member is not caught / agy review)
+  const fitted = ref === undefined && only === undefined ? fitListing(out as Listed[]) : undefined
+  const pending = ref !== undefined ? out.filter((p) => (p as Listed).member === only && (p as Listed).ref === ref) : fitted ? fitted.cards : out
+  // ★ Only the listing printed to the lead marks a card as previewed (not the CLI's own check before an answer / codex)
+  if (ref === undefined && only === undefined) notePreviewed(team, out as Listed[], pending as Listed[])
+  // ★ Shown whole by its ref: no longer only previewed
+  else if (ref !== undefined && pending.length === 1 && (pending[0] as Listed).clipped !== true) noteReadByRef(team, ref)
+  const left = fitted?.left ? [t(`表示しきれない ${fitted.left} 件`, `${fitted.left} not shown`)] : []
+  return { pending, ...(unreachable.length ? { unreachable } : {}), ...(moreOn.length || left.length ? { more: [...moreOn, ...left] } : {}) }
+}
+
+type Listed = { member?: unknown; ref?: unknown; summary: string; cwd?: string; long?: number; clipped?: boolean; mayAnswer?: boolean; questions?: { question: string; options: string[] }[] }
+
+/**
+ * ★ The whole listing (this PC's and other PCs' cards together) stays under one Bash output (codex review: six cards of
+ *   7,500 printed 45,898; agy review: options and other PCs' cards counted too): past `LIST_BUDGET`, a card is listed in
+ *   part, to be read whole by its ref; a card left to the human never shows more than its head
+ */
+export function fitListing(cards: Listed[]): { cards: Listed[]; left: number } {
+  let used = 0
+  let left = 0
+  const fitted = cards.map((c) => {
+    const size = (x: Listed) => x.summary.length + (x.cwd?.length ?? 0) + (x.questions ?? []).reduce((n, q) => n + q.question.length + q.options.reduce((m, o) => m + o.length + 8, 0), 0) + 400
+    const head = used < LIST_BUDGET ? LIST_HEAD : 300
+    let fit = c
+    // ★ A card the human answers (cut, a plan, not delegated …) shows its head only (agy review)
+    const humans = c.clipped === true || c.mayAnswer === false
+    if ((humans || used + size(c) > LIST_BUDGET) && size(c) > head + 400) {
+      const { questions: _q, ...rest } = c
+      fit = { ...rest, summary: c.summary.slice(0, head), ...(humans ? {} : { long: c.long ?? c.summary.length }) }
+    }
+    // ⚠️ Past `LIST_MAX` even a head line is too many: left for the next listing (codex review: 28 heads overflowed)
+    if (used + size(fit) > LIST_MAX) {
+      left++
+      return undefined
+    }
+    used += size(fit)
+    return fit
+  })
+  return { cards: fitted.filter((c): c is Listed => c !== undefined), left }
 }
 
 /**
@@ -1348,6 +1397,9 @@ function noteClipped(key: string): void {
   clippedHere.add(key)
   while (clippedHere.size > 500) clippedHere.delete(clippedHere.values().next().value as string)
 }
+
+/** ★ One card as the lead's CLI prints it, under Claude Code's 30,000-character Bash output with its head lines */
+export const PRINTED_ONE_MAX = 28_000
 
 export function peerCard(team: Team, fp: string, x: unknown, machine: string): Record<string, unknown> | undefined {
   if (typeof x !== 'object' || x === null) return undefined
@@ -1372,8 +1424,13 @@ export function peerCard(team: Team, fp: string, x: unknown, machine: string): R
     : undefined
   if (Array.isArray(o.questions) && o.questions.length > 8) cut = true
   const tool = text(o.tool, 80).replace(/[\r\n\u2028\u2029]+/g, ' ')
-  const summary = text(o.summary, 20_000)
+  // ★ Room for the whole input a member PC shows its lead (`INPUT_SHOW_MAX`, as printed there) with its directory, and
+  //   for this side's marking again (`[U+` → `[[U+`); longer ⇒ cut ⇒ the human's
+  const summary = text(o.summary, INPUT_SHOW_MAX * 2)
   const cwd = typeof o.cwd === 'string' ? text(o.cwd, 1000) : undefined
+  // ⚠️ What this side prints (marked again here) must still fit one Bash output: longer ⇒ the human's (agy review)
+  const printed = summary.length + (cwd?.length ?? 0) + (questions ?? []).reduce((n, q) => n + q.question.length + q.options.reduce((m, op) => m + op.length + 8, 0), 0)
+  if (printed > PRINTED_ONE_MAX) cut = true
   const mayAnswer = o.mayAnswer === true && !cut
   if (cut) noteClipped(`${fp}/${member.name}/${o.ref}`)
   return {
@@ -1381,12 +1438,14 @@ export function peerCard(team: Team, fp: string, x: unknown, machine: string): R
     memberTool: member.tool,
     ref: o.ref,
     tool,
-    summary,
+    // ★ Cut here: its head only, also when asked by its ref (agy review: 48,000 characters were printed)
+    summary: cut ? summary.slice(0, LIST_HEAD) : summary,
     ...(cwd !== undefined ? { cwd } : {}),
     ...(o.clipped === true || cut ? { clipped: true } : {}),
+    ...(typeof o.long === 'number' && Number.isSafeInteger(o.long) && o.long > 0 ? { long: o.long } : {}),
     ...(o.hidden === true ? { hidden: true } : {}),
     ...(o.subagent === true ? { subagent: true } : {}),
-    ...(questions ? { questions } : {}),
+    ...(questions && !cut ? { questions } : {}),
     mayAnswer,
     ...(mayAnswer ? {} : { why: cut ? 'too-long' : typeof o.why === 'string' && /^[a-z][a-z-]{0,39}$/.test(o.why) ? o.why : 'other' }),
     ...(typeof o.at === 'string' && o.at.length <= 40 ? { at: o.at } : {}),
@@ -1395,7 +1454,19 @@ export function peerCard(team: Team, fp: string, x: unknown, machine: string): R
 }
 
 /** ★ The members' waiting approvals of one team, and whether its lead may answer each (and why not) */
-export async function pendingOf(team: Team): Promise<{ pending: unknown[] }> {
+/** ★ How much of a long card the listing shows (the whole is read one card at a time, by its ref) */
+export const LIST_HEAD = 1500
+/** ★ Whole cards in one listing, together (with heads and head lines, under Claude Code's 30,000-character Bash output) */
+export const LIST_BUDGET = 20_000
+/** ★ The listing's hard end (heads past the budget, under the 30,000 of one Bash output) */
+export const LIST_MAX = 24_000
+
+/**
+ * @param one ★ One card by its ref, shown whole (`nyan team pending <member> <ref>`), and counted as read by the lead
+ *   (`mark`). Without it every card is listed, a long one only in part (codex review: a listing of several long cards
+ *   passed Claude Code's 30,000-character Bash output, and the lead saw a preview of what it was told it had read)
+ */
+export async function pendingOf(team: Team, one?: { ref: string; member?: string; mark?: (info: PermissionRequest, entry: object) => void }): Promise<{ pending: unknown[] }> {
   // ★ Cards the PC already answered go first (the hook connection can stay open after a PC answer / r19 medium #1)
   await sweepResolved().catch(() => undefined)
   const out = []
@@ -1407,23 +1478,33 @@ export async function pendingOf(team: Team): Promise<{ pending: unknown[] }> {
     if (!ownsCard(team, info)) continue
     // ⚠️ Not listed while in its quiet period, as on the phones (r30 medium #2)
     if (isQuiet(info.key)) continue
+    // ★ That member's card only, before anything is counted as read (codex review: `pending m2 <m1's ref>` marked it)
+    if (one && (cardRef(info) !== one.ref || (one.member !== undefined && member.name !== one.member))) continue
     const judged = leaderMay(team, info)
     const unique = await memberUnique(member)
     const may = unique ? judged : ({ ok: false, reason: 'member-gone' } as const)
     const shown = cardText(info)
-    out.push({
+    // ★ As printed (`revealed`), bounded: a card cut for the human still never floods the listing (codex review)
+    const printed = revealed(shown.text.slice(0, INPUT_SHOW_MAX + 2_000))
+    const long = !inlineInNotice(info)
+    const whole = one !== undefined || !long
+    const entry = {
       member: member.name,
       memberTool: member.tool,
       // ★ The name the leader answers with (never the key: it can carry ids the member's CLI chose / r2 high #4)
       ref: cardRef(info),
       tool: revealed(info.toolName),
       // ★ The whole input (a Claude card) or the command/patch (Codex), with its directory (`cardText` / r9 high #3)
-      summary: revealed(shown.text),
-      // ⚠️ Said, never dropped: what cannot be shown whole is the human's to answer; hidden characters are marked
-      ...(shown.clipped || info.detailClipped ? { clipped: true } : {}),
+      summary: printed.slice(0, whole ? INPUT_SHOW_MAX : LIST_HEAD),
+      // ★ Long: listed in part; how long it is as printed (the CLI says how to read it whole)
+      ...(long && !whole ? { long: printed.length } : {}),
+      // ⚠️ Said, never dropped: what cannot be shown whole is the human's to answer; hidden characters are marked.
+      //   ★ Judged by what the leader is shown (`cardText`), not the phone card's shorter full text (2026-12-14)
+      ...(shown.clipped ? { clipped: true } : {}),
       ...(info.hidden ? { hidden: true } : {}),
       ...(info.subagent ? { subagent: true } : {}),
-      ...(info.interaction?.kind === 'question'
+      // ★ A question's options with its whole input only (a long one listed in part does not flood the list / agy review)
+      ...(info.interaction?.kind === 'question' && whole && !shown.clipped
         ? {
             questions: info.interaction.questions.map((q) => ({
               question: revealed(q.question),
@@ -1436,7 +1517,10 @@ export async function pendingOf(team: Team): Promise<{ pending: unknown[] }> {
       mayAnswer: may.ok,
       ...(may.ok ? {} : { why: may.reason }),
       at: info.at,
-    })
+    }
+    // ★ Given whole to the leader (a long one may be answered only after this / `leaderHasSeen`)
+    if (may.ok && one) one.mark?.(info, entry)
+    out.push(entry)
   }
   return { pending: out }
 }
@@ -1496,9 +1580,42 @@ export async function teamApprove(ctx: Ctx): Promise<unknown> {
   const body = await readJsonBody<ApproveBody>(ctx.req)
   const team = ledTeam(body, ctx)
   // ★ A member on another PC: its own agent judges and answers (every member-side check runs there / §12)
+  // ★ A card the listing showed only in part is read whole by its ref first, even one its notice carried (that notice
+  //   may still wait in a queue / codex review)
+  //   ⚠️ By its ref alone: a local answer finds its card by the ref, with or without a member (codex review)
+  const head = typeof body.ref === 'string' ? previewed.get(team)?.get(body.ref) : undefined
+  if (head !== undefined) {
+    return { ok: false, reason: t(`一覧では頭だけだったので、先に nyan team pending ${head} ${String(body.ref)} で全体を読んでから答えてください`, `The listing showed only its head: read it whole with nyan team pending ${head} ${String(body.ref)} first, then answer.`) }
+  }
   const forwarded = approveRemote(team, body)
   if (forwarded) return forwarded
   return approveOn(team, body, teamActor(team))
+}
+
+/** ★ Cards the lead's listing showed only in part (ref → member), until one is shown whole by its ref */
+const previewed = new WeakMap<Team, Map<string, string>>()
+/** ★ Cards shown whole by their ref (a later listing that shows them in part again does not undo it / codex review) */
+const readByRef = new WeakMap<Team, Set<string>>()
+
+function notePreviewed(team: Team, before: Listed[], after: Listed[]): void {
+  let map = previewed.get(team)
+  const read = readByRef.get(team)
+  after.forEach((c) => {
+    const was = before.find((b) => b.ref === c.ref && b.member === c.member)
+    if (c.long === undefined || was?.long !== undefined || c.clipped || c.mayAnswer === false) return
+    if (typeof c.ref !== 'string' || read?.has(c.ref)) return
+    if (!map) previewed.set(team, (map = new Map()))
+    map.set(c.ref, String(c.member))
+    while (map.size > 500) map.delete(map.keys().next().value as string)
+  })
+}
+
+function noteReadByRef(team: Team, ref: string): void {
+  previewed.get(team)?.delete(ref)
+  let set = readByRef.get(team)
+  if (!set) readByRef.set(team, (set = new Set()))
+  set.add(ref)
+  while (set.size > 500) set.delete(set.values().next().value as string)
 }
 
 /** ★ `approve` for a member on another PC (undefined = not such a member) */
@@ -1574,7 +1691,12 @@ export async function approveOn(team: Team, body: ApproveBody, actor: string, on
     //    appear while the other profiles were being read)
     if ((member.tool === 'claude' || member.tool === 'agy') && !soleProcessSync(member)) return { ok: false, reason: REFUSAL_TEXT['member-gone']!() }
     const may = leaderMay(team, target)
-    return may.ok ? { ok: true } : { ok: false, reason: REFUSAL_TEXT[may.reason]!() }
+    if (!may.ok) return { ok: false, reason: REFUSAL_TEXT[may.reason]!() }
+    // ⚠️⚠️ A long card's notice did not carry its input: answered only once the leader was given it whole (codex review)
+    if (!leaderHasSeen(team, target)) {
+      return { ok: false, reason: t(`この承認は長いので知らせに載せていません。先に nyan team pending ${member.name} ${cardRef(target)} で全体を読んでから答えてください`, `This approval is long, so its notice did not carry it: read it whole with nyan team pending ${member.name} ${cardRef(target)} first, then answer.`) }
+    }
+    return { ok: true }
   }, () =>
     // ★ Asked again right before an agy key (codex review: a disband or the expiry during its settle wait typed it)
     // ⚠️ Quick checks only (file reads, memory): the process checks (`ps` on a Mac) ran in the guard above, at the

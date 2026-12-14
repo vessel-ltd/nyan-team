@@ -186,13 +186,73 @@ test('★★ the leader answers with labels only (notes refused) and never a cli
     const p = pending()
     const r1 = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cardRef(p.info), behavior: 'allow', notes: { Q: 'free text' } })
     assert.equal(r1.status, 400)
-    const long = pending({ detailClipped: true, summary: 'x'.repeat(10) })
+    const { INPUT_SHOW_MAX } = await import('./teamHooks.ts')
+    // ⚠️⚠️ longer than the leader is shown: the human's
+    const long = pending({ detailClipped: true, summary: 'x'.repeat(INPUT_SHOW_MAX) })
     const r2 = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cardRef(long.info), behavior: 'allow' })
     assert.equal(r2.json['ok'], false)
+    // ★ past the phone card's 8,000 characters but shown whole to the leader: the leader's (2026-12-14)
+    const mid = pending({ detailClipped: true, summary: 'y'.repeat(9000) })
+    // ⚠️⚠️ its notice did not carry it: not answered before it was shown whole (codex review) — neither the CLI's own
+    //    check before an answer (`member=`) nor the listing (long cards in part) counts
+    await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}&member=m1`)
     const list = await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}`)
-    const row = (list.json['pending'] as { ref: string; clipped?: boolean; mayAnswer: boolean }[]).find((x) => x.ref === cardRef(long.info))
+    const early = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cardRef(mid.info), behavior: 'allow' })
+    assert.equal(early.json['ok'], false)
+    assert.match(String(early.json['reason'] ?? early.json['error']), new RegExp(`nyan team pending m1 ${cardRef(mid.info)}`))
+    type Row = { ref: string; clipped?: boolean; mayAnswer: boolean; summary: string; long?: number }
+    const rows = list.json['pending'] as Row[]
+    const row = rows.find((x) => x.ref === cardRef(long.info))
     assert.equal(row?.clipped, true)
     assert.equal(row?.mayAnswer, false)
+    assert.ok(String(row?.summary).length <= 1500, 'a card cut for the human never floods the listing')
+    const head = rows.find((x) => x.ref === cardRef(mid.info))
+    assert.equal(head?.clipped, undefined)
+    assert.equal(head?.mayAnswer, true)
+    assert.ok(head!.long! > 9000)
+    assert.ok(head!.summary.length <= 1500, 'listed in part')
+    // ⚠️ asked under another member's name: not counted as read (codex review)
+    const wrong = await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}&member=m9&ref=${cardRef(mid.info)}`)
+    assert.deepEqual(wrong.json['pending'], [])
+    const still = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cardRef(mid.info), behavior: 'allow' })
+    assert.equal(still.json['ok'], false)
+    // ★ that one card by its ref: whole, and then answered
+    const one = await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}&member=m1&ref=${cardRef(mid.info)}`)
+    const only = one.json['pending'] as Row[]
+    assert.equal(only.length, 1)
+    assert.match(only[0]!.summary, /y{9000}/)
+    assert.equal(only[0]!.long, undefined)
+    // ★ a long question lists no options (agy review); its view by ref has them
+    const ask = pending({ toolName: 'AskUserQuestion', summary: 'q'.repeat(9000), interaction: { kind: 'question', questions: [{ question: 'Pick', multiSelect: false, options: [{ label: 'A' }, { label: 'B' }] }] } })
+    const listed = ((await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}`)).json['pending'] as (Row & { questions?: unknown })[]).find((x) => x.ref === cardRef(ask.info))
+    assert.equal(listed?.questions, undefined)
+    const byRef = ((await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}&member=m1&ref=${cardRef(ask.info)}`)).json['pending'] as (Row & { questions?: unknown })[])[0]
+    assert.ok(Array.isArray(byRef?.questions))
+    const late = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cardRef(mid.info), behavior: 'allow' })
+    assert.equal(late.json['ok'], true)
+    assert.equal((await mid.decided)?.behavior, 'allow')
+    // ★ many short cards: the listing stays under one Bash output, the rest listed in part (codex review)
+    for (let i = 0; i < 6; i++) pending({ summary: String(i).repeat(7000) })
+    const many = (await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}`)).json['pending'] as Row[]
+    assert.ok(many.reduce((n, x) => n + x.summary.length, 0) < 24_000)
+    const cutShort = many.find((x) => typeof x.long === 'number' && x.long < 8000 && !x.clipped && x.summary.length <= 1500)
+    assert.ok(cutShort)
+    // ⚠️ listed in part: read by its ref before an answer, even though its notice carried it (codex review)
+    const tooSoon = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, member: 'm1', ref: cutShort.ref, behavior: 'allow' })
+    assert.equal(tooSoon.json['ok'], false)
+    assert.match(String(tooSoon.json['reason']), new RegExp(`nyan team pending m1 ${cutShort.ref}`))
+    // ★ the CLI's check before an answer lists every card of its member, not fitted (agy review)
+    const mine = (await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}&member=m1`)).json['pending'] as Row[]
+    assert.ok(mine.every((x) => x.long === undefined || x.long > 8000 || x.clipped))
+    // ⚠️ nor without its member (codex review)
+    const bare = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cutShort.ref, behavior: 'allow' })
+    assert.equal(bare.json['ok'], false)
+    await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}&member=m1&ref=${cutShort.ref}`)
+    // ★ read whole: the CLI's own check before an answer and a later listing do not take it back (codex review)
+    await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}&member=m1`)
+    await call(sock, 'GET', `/team/pending?leader=lead-x&pid=${ME}`)
+    const inTime = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, member: 'm1', ref: cutShort.ref, behavior: 'allow' })
+    assert.equal(inTime.json['ok'], true)
   } finally {
     server.close()
   }
@@ -304,9 +364,28 @@ test('★★★ the leader sees a Claude card’s whole input (a Write’s conte
   assert.match(shown.text, /DANGER=1/)
   assert.match(shown.text, /cwd: \/srv\/live/)
   assert.equal(shown.clipped, false)
+  // ★ longer than the phone card's 8,000 characters, still shown whole (2026-12-14)
+  const long: PermissionRequest = { ...info, key: 'w#4', detailClipped: true }
+  void waitForDecision(long, () => {}, { toolInput: { file_path: 'settings.json', content: 'x'.repeat(20_000) } })
+  assert.equal(cardText(long).clipped, false)
+  assert.match(cardText(long).text, /x{20000}/)
+  const { INPUT_SHOW_MAX } = await import('./teamHooks.ts')
   const big: PermissionRequest = { ...info, key: 'w#2' }
-  void waitForDecision(big, () => {}, { toolInput: { file_path: 'settings.json', content: 'x'.repeat(20_000) } })
+  void waitForDecision(big, () => {}, { toolInput: { file_path: 'settings.json', content: 'x'.repeat(INPUT_SHOW_MAX) } })
   assert.equal(cardText(big).clipped, true)
+  // ⚠️ measured as printed: hidden characters that grow past the bound when marked are not shown whole (agy review)
+  const marked: PermissionRequest = { ...info, key: 'w#5' }
+  void waitForDecision(marked, () => {}, { toolInput: { file_path: 'settings.json', content: '\u200B'.repeat(INPUT_SHOW_MAX / 4) } })
+  assert.equal(cardText(marked).clipped, true)
+  // ⚠️ its directory counts too (one card whole stays under a Bash output limit / agy review)
+  const deep: PermissionRequest = { ...info, key: 'w#6', cwd: '/w' + '\u200B'.repeat(900) }
+  void waitForDecision(deep, () => {}, { toolInput: { file_path: 'settings.json', content: 'x'.repeat(INPUT_SHOW_MAX - 2_000) } })
+  assert.equal(cardText(deep).clipped, true)
+  // ⚠️ a question's options are printed under it too: counted (codex review)
+  const opts = Array.from({ length: 10 }, (_, i) => ({ label: `o${i}`, description: 'd'.repeat(1500) }))
+  const q: PermissionRequest = { ...info, key: 'w#7', toolName: 'AskUserQuestion', interaction: { kind: 'question', questions: [{ question: 'q', multiSelect: false, options: opts }] } }
+  void waitForDecision(q, () => {}, { toolInput: { questions: [{ question: 'q', options: opts }] } })
+  assert.equal(cardText(q).clipped, true, 'about 16,000 of input plus 15,000 of options')
   // no input known ⇒ cannot be shown whole
   assert.equal(cardText({ ...info, key: 'w#3' }).clipped, true)
 })

@@ -9,7 +9,7 @@ import { aliveProcStartFreshSync } from './claude/sessionIndex.ts'
 import { createTeam, resetTeamsForTest } from './team.ts'
 import { untilNextSecondMs } from './routes/team.ts'
 import { answer, resetPending, waitForDecision } from './permission.ts'
-import { agyCardsChanged, codexCardsChanged, agyInstructionSent, agyLastWords, agyPhoneFallback, agyPhoneMayRing, agyMemberDone, agyStateNow, agyTeamSafetyNet, agyTeamPcWaits, resetAgyReportedForTest, AGY_NET_GRACE_MS, AGY_PC_WAIT_MS, AGY_NET_NOT_STARTED_MS, leaderMay, memberIdentity, cardRef, soleProcessSync, type AgyDoneDeps, type AgyNetDeps } from './teamHooks.ts'
+import { agyCardsChanged, codexCardsChanged, agyInstructionSent, agyLastWords, agyPhoneFallback, agyPhoneMayRing, agyMemberDone, agyStateNow, agyTeamSafetyNet, agyTeamPcWaits, resetAgyReportedForTest, AGY_NET_GRACE_MS, AGY_PC_WAIT_MS, AGY_NET_NOT_STARTED_MS, leaderMay, noticeInput, INPUT_SHOW_MAX, NOTICE_INPUT_MAX, memberIdentity, cardRef, soleProcessSync, type AgyDoneDeps, type AgyNetDeps } from './teamHooks.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'nr-team-agy-'))
 const prevState = process.env['NYAN_REMOTE_STATE_DIR']
@@ -119,6 +119,39 @@ test('★★ an agy card is judged by the call\'s own time: a call made before t
   const stranger = card('agy:s#1', 'agy:s')
   void waitForDecision(stranger, () => {}, { toolInput: { command: 'date' }, requestedAt: grant + 100, agyPid: ME + 1 })
   assert.equal((leaderMay(r.team, stranger) as { reason?: string }).reason, 'not-member')
+  resetPending()
+})
+
+test('★★ a command longer than the phone card shows is the leader\'s when it sees it whole; the notice points to pending (2026-12-14)', () => {
+  ownState(CONV)
+  const grant = Date.now()
+  const r = createTeam(LEADER, [member], '3h', grant)
+  assert.ok(r.ok)
+  const card = (key: string, extra: Partial<PermissionRequest> = {}): PermissionRequest => ({
+    key, origin: key.split('#')[0], machine: 'pc-a', account: 'agy', project: 'p', sessionId: AGY, tool: 'agy', toolName: 'Bash', summary: 'python3 - <<PY', at: new Date(grant + 5000).toISOString(), ...extra,
+  })
+  // as measured: a Codex heredoc of 8,035 characters, its phone card cut at 8,000 (`detailClipped`)
+  const long = card('agy:l#1', { detail: 'x'.repeat(8000), detailClipped: true })
+  const command = `python3 - <<'PY'\n${'p.write_text(t)\n'.repeat(8035 / 16)}PY`
+  void waitForDecision(long, () => {}, { toolInput: { command }, requestedAt: grant + 100, agyPid: ME })
+  assert.ok(leaderMay(r.team, long).ok, 'the leader reads it whole: not the human\'s for the phone card\'s cut')
+  // ★ the notice does not carry it inline (one send is at most 64 KiB): it says to read it with pending
+  const told = noticeInput(r.team.members[0]!, long)
+  assert.match(told, /nyan team pending/)
+  assert.doesNotMatch(told, /write_text/)
+  // a short input is inline, fenced as data
+  const short = card('agy:s#1')
+  void waitForDecision(short, () => {}, { toolInput: { command: 'date' }, requestedAt: grant + 100, agyPid: ME })
+  assert.match(noticeInput(r.team.members[0]!, short), /<<<[\s\S]*"command": "date"[\s\S]*>>>/)
+  // ⚠️ measured as printed: hidden characters grow into [U+XXXX] marks, so a short input full of them is a pointer
+  const marks = card('agy:z#1')
+  void waitForDecision(marks, () => {}, { toolInput: { command: '\u200B'.repeat(2000) }, requestedAt: grant + 100, agyPid: ME })
+  assert.match(noticeInput(r.team.members[0]!, marks), /nyan team pending/)
+  assert.ok(NOTICE_INPUT_MAX < INPUT_SHOW_MAX)
+  // ⚠️⚠️ longer than the leader is shown: still the human's
+  const huge = card('agy:h#1', { detailClipped: true })
+  void waitForDecision(huge, () => {}, { toolInput: { command: 'x'.repeat(INPUT_SHOW_MAX) }, requestedAt: grant + 100, agyPid: ME })
+  assert.equal((leaderMay(r.team, huge) as { reason?: string }).reason, 'clipped')
   resetPending()
 })
 
