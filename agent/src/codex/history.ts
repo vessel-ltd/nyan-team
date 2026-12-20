@@ -14,6 +14,7 @@
 
 import { clipUserText, type LogEntry } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
+import { teamMark } from '../teamFrame.ts'
 
 const TEXT_MAX = 20_000
 const TOOL_MAX = 4000
@@ -176,7 +177,7 @@ export function itemEntries(item: CodexItem): LogEntry[] {
   switch (item.type) {
     case 'userMessage': {
       const user = clipUserText(userText(r.content), TEXT_MAX)
-      return user.text ? [{ kind: 'user', ...withAt, ...user }] : []
+      return user.text ? [{ kind: 'user', ...withAt, ...user, ...teamMark(user.text) }] : []
     }
     case 'agentMessage': {
       const text = typeof r.text === 'string' ? clip(r.text, TEXT_MAX) : ''

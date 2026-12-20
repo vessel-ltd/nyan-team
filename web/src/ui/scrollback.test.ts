@@ -93,3 +93,8 @@ test('★★ "↑ My message" shows only away from the bottom, with a message of
   assert.match(src, /showMineJump\(\{ loading, atBottom, hasPrevMine, moreToLoad: cursor !== null \}\)/)
   assert.equal(src.match(/setHasPrevMine\(findPrevMine\(\) !== undefined\)/g)?.length, 2)
 })
+
+test('★★ nyan-team\'s messages in a Codex or agy thread (recorded as typed) are not own messages', () => {
+  assert.equal(isMine({ kind: 'user', text: '[nyan-team] m1 finished its turn', team: 'notice' }), false)
+  assert.equal(isMine({ kind: 'user', text: '[nyan-team] Instruction from the team lead (x):', team: 'instruction' }), false)
+})

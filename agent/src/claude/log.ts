@@ -10,7 +10,8 @@
 import { type FileHandle, open } from 'node:fs/promises'
 import { clipUserText, type LogEntry } from '../../../shared/types.ts'
 import { unwrapPasted } from './pasted.ts'
-import { senderName } from './inbox.ts'
+import { senderName, unwrapCrossSession } from './inbox.ts'
+import { TEAM_SENDER, teamMark } from '../teamFrame.ts'
 import { t } from '../../../shared/i18n.ts'
 
 const CHUNK = 64 * 1024
@@ -335,6 +336,36 @@ export function stripPeerFrame(text: string): string {
   return end < 0 ? rest : rest.slice(0, end)
 }
 
+/** A sender's name is a heading, not a body */
+const NAME_MAX = 100
+
+/**
+ * ★ A peer message as a log entry: who sent it, and the body without the CLI's frame and tag.
+ * ⚠️ `screen: false` (`toTeamEntries`) keeps the tag: what an AI reads does not change.
+ * ⚠️ A message the phone sent is never unwrapped: nyan adds no tag there, so a tag is the human's own text, and the
+ *    "sending" bubble matches it whole (codex · agy review).
+ */
+function peerEntry(origin: unknown, framed: string, at: string | undefined, screen: boolean): LogEntry[] {
+  const ours = isFromThisAgent(origin)
+  const text = screen && !ours ? unwrapCrossSession(framed) : framed
+  if (!text.trim()) return []
+  // ★ The tag carried the sender's name; with it gone, the heading says it (`origin.from` is a bare id for a Claude session)
+  const names = text !== framed ? [(origin as Rec)['name'], /^<[^>\n]* from-name="([^"\n]*)"/.exec(framed)?.[1]] : []
+  const name = names.find((n): n is string => typeof n === 'string' && n.trim() !== '')
+  return [
+    {
+      kind: 'user',
+      at,
+      ...clipUserText(text, TEXT_MAX),
+      // ★ Only what we sent is "from the phone". Anything else is "from another session"
+      via: ours ? 'inbox' : 'peer',
+      // ⚠️ Cut: the sender writes it, and an entry over the tunnel's limit would keep the whole page from loading (codex)
+      from: (name ?? peerFrom(origin))?.slice(0, NAME_MAX),
+      ...(peerFrom(origin) === TEAM_SENDER ? teamMark(text) : {}),
+    },
+  ]
+}
+
 /** Turn one record into 0..N display entries. Records not worth showing give an empty array. */
 export function toEntries(rec: Rec): LogEntry[] {
   return entriesOf(rec, true)
@@ -394,15 +425,7 @@ function entriesOf(rec: Rec, foldNotices: boolean): LogEntry[] {
       return [{ kind: 'user', at, ...clipUserText(unwrapPasted(prompt), TEXT_MAX) }]
     }
     if (!isPeerOrigin(origin)) return []
-    return [
-      {
-        kind: 'user',
-        at,
-        ...clipUserText(prompt, TEXT_MAX),
-        via: isFromThisAgent(at2['origin']) ? 'inbox' : 'peer',
-        from: peerFrom(at2['origin']),
-      },
-    ]
+    return peerEntry(origin, prompt, at, foldNotices)
   }
 
   if (type === 'user') {
@@ -412,18 +435,7 @@ function entriesOf(rec: Rec, foldNotices: boolean): LogEntry[] {
     //   Showing the frame as is fills the phone screen with boilerplate, so keep **only the body** and mark it.
     const origin = rec['origin']
     if (isPeerOrigin(origin)) {
-      const text = stripPeerFrame(textOf((message as Rec)['content']))
-      if (!text.trim()) return []
-      return [
-        {
-          kind: 'user',
-          at,
-          ...clipUserText(text, TEXT_MAX),
-          // ★ Only what we sent is "from the phone". Anything else is "from another session"
-          via: isFromThisAgent(origin) ? 'inbox' : 'peer',
-          from: peerFrom(origin),
-        },
-      ]
+      return peerEntry(origin, stripPeerFrame(textOf((message as Rec)['content'])), at, foldNotices)
     }
     const content = (message as Rec)['content']
     // ★★ Written by the CLI itself (background task finished, auto-resume): one folded line, not "You"

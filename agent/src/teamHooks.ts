@@ -12,7 +12,7 @@ import { statusLabel, type PermissionRequest } from '../../shared/types.ts'
 import { t } from '../../shared/i18n.ts'
 import { config } from './config.ts'
 import { discoverConfigDirs } from './claude/configDirs.ts'
-import { sendToSession } from './claude/inbox.ts'
+import { sendToSession, wrapCrossSession } from './claude/inbox.ts'
 import { aliveProcStartFreshSync, parseIndexEntry, readIndexEntriesDetailed, sameProcStart, type IndexEntry } from './claude/sessionIndex.ts'
 import { isKnownRawStatus } from './claude/sessions.ts'
 import { isCodexSessionId, shortSessionId } from './codex/ids.ts'
@@ -52,12 +52,9 @@ import {
 } from './team.ts'
 import { peerAlive, peerTell } from './teamPeer.ts'
 import { machineName } from './machine.ts'
+import { TEAM_FRAME_MARK, TEAM_SENDER } from './teamFrame.ts'
 
-/** The sender name the leader sees on our notices (`<cross-session-message from="nyan-team">`) */
-export const TEAM_SENDER = 'nyan-team'
-
-/** ★ What starts every instruction the leader sends a Codex or agy member (`teamSend`): the safety net knows its prompt by it */
-export const TEAM_FRAME_MARK = '[nyan-team] '
+export { TEAM_FRAME_MARK, TEAM_SENDER }
 
 /** ★ What ends every such instruction (`teamSend`, in either language): the safety net checks its prompt by it too */
 export const TEAM_FRAME_CLOSE = {
@@ -352,7 +349,8 @@ export async function tellLeader(
     if (!ours()) return false
     const dirs = await discoverConfigDirs(config().configDirs)
     const leader = team.leader
-    const r = await sendToSession(dirs, leader.sessionId, text, { from: TEAM_SENDER, pid: leader.pid, procStart: leader.procStart, guard: ours })
+    // ★ Wrapped: the lead's own screen shows it as one line (ctrl+o opens it) instead of the whole report (docs/TEAM.md §14)
+    const r = await sendToSession(dirs, leader.sessionId, wrapCrossSession(text, TEAM_SENDER), { from: TEAM_SENDER, pid: leader.pid, procStart: leader.procStart, guard: ours })
     if (!r.ok) {
       console.log(t(`[team] リーダーに知らせられない team=${team.id}: ${r.reason}`, `[team] Could not tell the leader team=${team.id}: ${r.reason}`))
       return false

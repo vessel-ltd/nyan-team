@@ -2143,6 +2143,19 @@ input.urlinput {
   border-style: dashed;
 }
 
+/* ★ A nyan-team notice to the lead: its heading, and a button for the rest */
+.teamnote .teamhead {
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.teamnote button.fold {
+  margin-top: 4px;
+  padding: 4px 0;
+  color: var(--accent);
+  font-size: 0.78rem;
+}
+
 /* ★★ Text not yet written to the transcript (2026-08-21).
    While waiting for a human answer, the CLI stops writing to the record, so the explanation right before
    the approval card was missing. ⇒ Show what the hook intercepted in a form clearly marked "not the record".

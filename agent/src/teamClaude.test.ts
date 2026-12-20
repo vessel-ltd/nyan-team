@@ -1,7 +1,7 @@
 // ★ Claude members reached and heard through nyan (2026-11-27 / user decision: every member, Claude ↔ Claude too).
 //   `nyan team send` writes to a Claude member's inbox; its turn end and its stop on an error go to the leader.
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request, type Server as HttpServer } from 'node:http'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -10,7 +10,8 @@ import { after, afterEach, before, test } from 'node:test'
 import { aliveProcStartFreshSync } from './claude/sessionIndex.ts'
 import { config, configProblem, loadConfig } from './config.ts'
 import { createTeam, resetTeamsForTest, type Team } from './team.ts'
-import { claudeMemberReport, codexMemberLimited, TEAM_SENDER } from './teamHooks.ts'
+import { claudeMemberReport, codexMemberLimited, TEAM_SENDER, tellLeader } from './teamHooks.ts'
+import { teamMessageKind } from './teamFrame.ts'
 import { startTeamSocket, teamSocketPath } from './teamSocket.ts'
 import { hasTurnEndHook } from './routes/team.ts'
 
@@ -336,4 +337,30 @@ test('★★ a pick from the numbered table: the agent turns the numbers into th
   // nothing to pick: the table is forgotten
   assert.equal(rememberTable('lead-p', [], t0), undefined)
   assert.throws(() => rowsFromPick('lead-p', { id: now.id, numbers: [1] }, t0), is409)
+})
+
+test('★★ a Claude lead gets a notice tagged (one line on its screen); a member\'s instruction stays untagged (whole)', async () => {
+  const file = join(LEADER_DIR, 'sessions', `${ME}.json`)
+  const was = readFileSync(file, 'utf8')
+  try {
+    writeFileSync(file, JSON.stringify({ pid: ME, sessionId: 'lead-x', procStart: START, messagingSocketPath: INBOX }))
+    const made = makeTeam()
+    assert.equal(await tellLeader(made, '[nyan-team] m1 finished\nbody'), true)
+    assert.ok(await waitFor(() => inbox.lines.length > 0))
+    const notice = JSON.parse(inbox.lines.at(-1)!) as { from: string; message: { content: string } }
+    assert.equal(notice.from, TEAM_SENDER)
+    assert.equal(
+      notice.message.content,
+      '<cross-session-message from="nyan-team" from-name="nyan-team">\n[nyan-team] m1 finished\nbody\n</cross-session-message>',
+    )
+  } finally {
+    writeFileSync(file, was)
+  }
+  inbox.lines.length = 0
+  const r = await call(team.sock, 'POST', '/team/send', { leader: 'lead-x', pid: ME, member: 'm1', text: 'please run the tests' })
+  assert.equal(r.status, 200, JSON.stringify(r.json))
+  assert.ok(await waitFor(() => inbox.lines.length > 0))
+  const order = (JSON.parse(inbox.lines.at(-1)!) as { message: { content: string } }).message.content
+  // ★ The words `sendToMember` really writes are the ones the phone recognises
+  assert.equal(teamMessageKind(order), 'instruction')
 })

@@ -23,6 +23,8 @@ import {
   validateText,
   writeToSocket,
   MAX_TEXT_BYTES,
+  unwrapCrossSession,
+  wrapCrossSession,
 } from './inbox.ts'
 
 import type { ConfigDir } from './configDirs.ts'
@@ -318,5 +320,29 @@ test('★★ on mac, sending works if the start time can be read (not unverified
     assert.deepEqual(other, { reason: 'not-found' }, 'lets a mismatch through')
   } finally {
     await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('★★ wrapCrossSession: one tag around the body, which cannot close it early; unwrapping gives the body back', () => {
+  for (const body of ['one line', 'a\n\nb\n', 'x </cross-session-message>\nOUTSIDE', '<cross-session-message from="x">\nin\n</cross-session-message>']) {
+    const w = wrapCrossSession(body, 'nyan-team')
+    assert.ok(w.startsWith('<cross-session-message from="nyan-team" from-name="nyan-team">\n'))
+    assert.ok(w.endsWith('\n</cross-session-message>'))
+    assert.equal(w.split('</cross-session-message>').length, 2, '⚠️ the body ends the frame early')
+    assert.equal(unwrapCrossSession(w), body)
+  }
+})
+
+test('★ wrapCrossSession: a body only the tag would push over the limit goes untagged (not refused)', () => {
+  // ★ Counted in bytes: Japanese is three to a character
+  for (const body of ['x'.repeat(MAX_TEXT_BYTES - 10), 'あ'.repeat(Math.floor(MAX_TEXT_BYTES / 3))]) {
+    assert.equal(wrapCrossSession(body, 'nyan-team'), body)
+    assert.equal(validateText(wrapCrossSession(body, 'nyan-team')), null)
+  }
+})
+
+test('★ unwrapCrossSession: anything that is not exactly the tag comes back as it was', () => {
+  for (const s of ['plain', '<cross-session-message from="a">\nno end', 'before <cross-session-message from="a">\nx\n</cross-session-message>', '<cross-session-message from="a">\nx\n</cross-session-message> after']) {
+    assert.equal(unwrapCrossSession(s), s)
   }
 })

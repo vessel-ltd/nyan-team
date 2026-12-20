@@ -43,6 +43,7 @@ import { TeamPeerPicker } from './TeamPeerPicker.tsx'
 import { autoApproveBanner, autoApproveError, autoApproveOnText, autoApproveView } from './autoApprove.ts'
 import { stopSentNote, stopView } from './stop.ts'
 import { anchoredScrollY, firstVisibleIndex, isMine, keepLoading, pickPrevMine, showMineJump } from './scrollback.ts'
+import { noticeHeadings } from './teamNotice.ts'
 import { ThreadBar, type ThreadBarAction } from './ThreadBar.tsx'
 import type { ThreadAlert } from './alerts.ts'
 import { armStale, showStale, type StaleGate } from './staleNotice.ts'
@@ -1565,14 +1566,20 @@ function Entry({ entry, speaker }: { entry: LogEntry; speaker: string }) {
       // ★★ Appearance depends on origin (2026-08-14 review, high).
       //   ⚠️ Showing everything from the inbox as "You" would **list instructions you did not send
       //      as your own messages**. `via:'peer'` is what "did not match our own identity".
-      const peer = entry.via === 'peer'
+      if (entry.team === 'notice') return <TeamNotice entry={entry} />
+      // ★ A Codex or agy thread records the lead's instruction as typed (no `via`): not "You" either
+      const peer = entry.via === 'peer' || entry.team !== undefined
       return (
         // ★ `data-mine` = the jump target of "↑ My message" (⚠️ decided in one place, `isMine`. Do not hand-roll it with CSS classes)
         <div class={peer ? 'msg user peer' : 'msg user'} data-mine={isMine(entry) ? '' : undefined}>
           <div class="who">
-            {peer ? (entry.from ?? t('別のセッション', 'Another session')) : t('あなた', 'You')} {at}
+            {peer ? (entry.from ?? (entry.team ? 'nyan-team' : t('別のセッション', 'Another session'))) : t('あなた', 'You')} {at}
             {entry.via === 'inbox' ? <span class="chip">{t('スマホから', 'From phone')}</span> : null}
-            {peer ? <span class="chip mode">{t('別のセッションから', 'From another session')}</span> : null}
+            {peer ? (
+              <span class="chip mode">
+                {entry.team ? t('リーダーからの指示', 'From the team lead') : t('別のセッションから', 'From another session')}
+              </span>
+            ) : null}
           </div>
           <Md text={entry.text} />
         </div>
@@ -1627,6 +1634,36 @@ function Entry({ entry, speaker }: { entry: LogEntry; speaker: string }) {
         />
       )
   }
+}
+
+/**
+ * ★★ A notice from nyan-team to the lead: only its headings until opened (2026-12-20 / user request: a member's whole
+ *    report in the lead's thread read like a message to answer). The lead sums it up in its own words anyway.
+ */
+function TeamNotice({ entry }: { entry: Extract<LogEntry, { kind: 'user' }> }) {
+  const [open, setOpen] = useState(false)
+  const { headings, more } = noticeHeadings(entry.text)
+  return (
+    <div class="msg user peer teamnote">
+      <div class="who">
+        nyan-team {hhmm(entry.at)} <span class="chip mode">{t('チームの知らせ', 'Team notice')}</span>
+      </div>
+      {open || headings.length === 0 ? (
+        <Md text={entry.text} />
+      ) : (
+        headings.map((h, i) => (
+          <div key={i} class="teamhead">
+            {h}
+          </div>
+        ))
+      )}
+      {more > 0 && headings.length > 0 ? (
+        <button class="fold" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? t('閉じる', 'Close') : t(`中身を見る（${more}行）`, `Show the text (${more} ${more === 1 ? 'line' : 'lines'})`)}
+        </button>
+      ) : null}
+    </div>
+  )
 }
 
 /**

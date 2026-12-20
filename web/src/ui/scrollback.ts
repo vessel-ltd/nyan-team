@@ -11,9 +11,10 @@ import type { LogEntry } from '../../../shared/types.ts'
  * ★ Is it your own message? (⚠️ `via:'peer'` inbox messages from another session are not yours. Those sent from the phone are.)
  * ⚠️ Background-task completion notices (`<task-notification>`) are also recorded as "you", but **you did not say them**
  *    ⇒ not a jump target (seen on 2026-09-24 in the real thing: the second press landed there).
+ * ⚠️ The same for nyan-team's messages in a Codex or agy thread, which records them as typed (`team`).
  */
 export function isMine(e: LogEntry): boolean {
-  return e.kind === 'user' && e.via !== 'peer' && !e.text.trimStart().startsWith('<task-notification>')
+  return e.kind === 'user' && e.via !== 'peer' && e.team === undefined && !e.text.trimStart().startsWith('<task-notification>')
 }
 
 /** ★ Cap on pages loaded per press (⚠️ even if a long stretch has no own messages, do not keep loading forever) */

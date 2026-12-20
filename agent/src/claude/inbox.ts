@@ -179,6 +179,26 @@ export function buildLines(text: string, opts: { token?: string; from?: string }
   return `${lines.map((l) => `${l}\n`).join('')}`
 }
 
+/**
+ * ★★ The tag Claude's own `SendMessage` puts around a message. The CLI draws a tagged message as **one line**
+ *    (`› Message from @nyan-team: …`, ctrl+o opens it) and an untagged one whole, with its long notice (measured on
+ *    2.1.353, idle and busy). The model gets the same words and the same notice either way.
+ * ⚠️ Not a documented format: if a CLI stops knowing it, the message is drawn whole again, as before.
+ * ⚠️ The tag inside the body is defused (`<\\/…`, what the CLI does itself): the body must not end the frame early.
+ * ⚠️ Over the inbox's limit because of the tag ⇒ sent untagged (a long notice on screen beats a notice that is refused).
+ */
+export function wrapCrossSession(text: string, name: string): string {
+  const body = text.replace(/<\/(cross-session-message)/gi, '<\\/$1')
+  const wrapped = `<cross-session-message from="${name}" from-name="${name}">\n${body}\n</cross-session-message>`
+  return Buffer.byteLength(wrapped, 'utf8') > MAX_TEXT_BYTES ? text : wrapped
+}
+
+/** The body inside that tag (ours, or another Claude session's). ⚠️ Not exactly that shape ⇒ the text as it came */
+export function unwrapCrossSession(text: string): string {
+  const m = /^<cross-session-message(?: [a-z-]+="[^"\n]*")*>\n([\s\S]*)\n<\/cross-session-message>\s*$/.exec(text)
+  return m ? m[1]!.replace(/<\\\/(cross-session-message)/gi, '</$1') : text
+}
+
 /** Validate the body. Reject empty and too-long input */
 export function validateText(text: unknown): SendFailure | null {
   if (typeof text !== 'string' || text.trim().length === 0) return 'empty'

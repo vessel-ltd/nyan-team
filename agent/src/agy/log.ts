@@ -15,6 +15,7 @@ import { clipUserText, type LogEntry } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
 import { readableInput } from '../claude/log.ts'
 import { userRequestText } from './sessions.ts'
+import { teamMark } from '../teamFrame.ts'
 
 const TOOL_MAX = 1200
 const TEXT_MAX = 8000
@@ -82,7 +83,7 @@ export function agyEntries(rec: Rec): LogEntry[] {
       if (!content) return []
       const user = clipUserText(userRequestText(content), TEXT_MAX)
       if (!user.text) return []
-      return rec.source === 'USER_EXPLICIT' ? [{ kind: 'user', ...at, ...user }] : [{ kind: 'system', ...at, text: user.text }]
+      return rec.source === 'USER_EXPLICIT' ? [{ kind: 'user', ...at, ...user, ...teamMark(user.text) }] : [{ kind: 'system', ...at, text: user.text }]
     }
     case 'PLANNER_RESPONSE': {
       const out: LogEntry[] = []

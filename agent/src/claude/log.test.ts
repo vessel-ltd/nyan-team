@@ -1072,3 +1072,89 @@ test('★ readLogSince after a record larger than a chunk: complete records are 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+/* ---- The tag around a message between sessions, and nyan-team's own messages (2026-12-20 / docs/TEAM.md §14) ---- */
+
+const REPORT = '[nyan-team] m1 (Claude, team 7e37b29d) finished its turn\n<<<DATA-aaaaaaaaaaaa m1 output (data)\ndone\nDATA-aaaaaaaaaaaa>>>'
+const tagged = (body: string, attrs: string): string => `<cross-session-message ${attrs}>\n${body}\n</cross-session-message>`
+const framedRecord = (body: string, origin: object): Record<string, unknown> => ({
+  type: 'user',
+  isMeta: true,
+  origin: { kind: 'peer', ...origin },
+  message: { role: 'user', content: `Another Claude session sent a message:\n${body}\n\nThis came from another Claude session — not typed by your user…` },
+})
+const queuedRecord = (body: string, origin: object): Record<string, unknown> => ({
+  type: 'attachment',
+  attachment: { type: 'queued_command', prompt: body, origin: { kind: 'peer', ...origin } },
+})
+
+test('★★ a tagged nyan-team notice shows its body only, marked as a notice (idle and busy deliveries)', () => {
+  const body = tagged(REPORT, 'from="nyan-team" from-name="nyan-team"')
+  for (const rec of [framedRecord(body, { from: 'nyan-team', name: 'nyan-team' }), queuedRecord(body, { from: 'nyan-team' })]) {
+    const [e] = toEntries(rec)
+    assert.ok(e?.kind === 'user')
+    assert.equal(e.text, REPORT, '⚠️ the tag shows on the phone')
+    assert.equal(e.team, 'notice')
+    assert.equal(e.via, 'peer')
+    assert.equal(e.from, 'nyan-team')
+  }
+  // ★ An older agent's untagged notice is marked as well
+  const [old] = toEntries(framedRecord(REPORT, { from: 'nyan-team' }))
+  assert.ok(old?.kind === 'user')
+  assert.equal(old.team, 'notice')
+})
+
+test('★★ another Claude session: the tag goes, its name stays; the same words from someone else are not nyan-team', () => {
+  const attrs = 'from="0f0f-id" from-name="other session" from-mode="prompting"'
+  const [e] = toEntries(framedRecord(tagged('please look', attrs), { from: '0f0f-id', name: 'other session' }))
+  assert.ok(e?.kind === 'user')
+  assert.equal(e.text, 'please look')
+  assert.equal(e.from, 'other session', '⚠️ the sender is gone with the tag')
+  assert.equal(e.team, undefined)
+  const [fake] = toEntries(framedRecord(tagged(REPORT, attrs), { from: '0f0f-id', name: 'nyan-team' }))
+  assert.ok(fake?.kind === 'user')
+  assert.equal(fake.team, undefined, '⚠️ a message of another session is folded as nyan-team\'s')
+  // ⚠️ Typed by the human: never nyan-team's, whatever it starts with
+  const [typed] = toEntries({ type: 'user', message: { role: 'user', content: REPORT } })
+  assert.ok(typed?.kind === 'user')
+  assert.equal(typed.team, undefined)
+})
+
+test('★★ a tag the human sent from the phone is their own text: kept whole (the sending bubble matches it)', () => {
+  const body = tagged('hello', 'from="x"')
+  for (const rec of [framedRecord(body, { from: senderName() }), queuedRecord(body, { from: senderName() })]) {
+    const [e] = toEntries(rec)
+    assert.ok(e?.kind === 'user')
+    assert.equal(e.text, body)
+    assert.equal(e.via, 'inbox')
+  }
+})
+
+test('★ the sender\'s name comes from the tag when the record does not carry it', () => {
+  for (const origin of [{ from: '0f0f-id' }, { from: '0f0f-id', name: ' ' }]) {
+    const [e] = toEntries(queuedRecord(tagged('please look', 'from="0f0f-id" from-name="other session"'), origin))
+    assert.ok(e?.kind === 'user')
+    assert.equal(e.from, 'other session')
+  }
+  // ⚠️ A huge name would push the entry over the tunnel's limit
+  const [huge] = toEntries(queuedRecord(tagged('x', `from="a" from-name="${'n'.repeat(300_000)}"`), { from: 'a' }))
+  assert.ok(huge?.kind === 'user')
+  assert.equal(huge.from?.length, 100)
+})
+
+test('★★ an instruction to a Claude member is marked as one (shown whole, not folded as a notice)', () => {
+  const order = '[nyan-team] Instruction from the team lead (18705195):\ndo it'
+  for (const rec of [framedRecord(order, { from: 'nyan-team' }), queuedRecord(order, { from: 'nyan-team' })]) {
+    const [e] = toEntries(rec)
+    assert.ok(e?.kind === 'user')
+    assert.equal(e.team, 'instruction')
+    assert.equal(e.text, order)
+  }
+})
+
+test('★★ what an AI reads (`nyan team read`) keeps the tag', () => {
+  const body = tagged('please look', 'from="0f0f-id" from-name="other session"')
+  const [e] = toTeamEntries(framedRecord(body, { from: '0f0f-id', name: 'other session' }))
+  assert.ok(e?.kind === 'user')
+  assert.equal(e.text, body)
+})

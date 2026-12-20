@@ -1506,8 +1506,19 @@ export type LogEntry =
    *      showing it as "you" would **make instructions we never sent look like our own messages**.
    * ⚠️ The UI needs to tell them apart. If it looked the same as what was typed on the PC,
    *    later you could not tell "did I send it from the phone or type it on the PC".
+   * `team` = ★ written by nyan-team: a `notice` to the lead (folded on the phone) or an `instruction` to a member
+   *   (2026-12-20 / docs/TEAM.md §14). Absent from older agents ⇒ shown as before.
    */
-  | { kind: 'user'; at?: string; text: string; via?: 'inbox' | 'peer'; from?: string; fullLength?: number; digest?: string }
+  | {
+      kind: 'user'
+      at?: string
+      text: string
+      via?: 'inbox' | 'peer'
+      from?: string
+      team?: 'notice' | 'instruction'
+      fullLength?: number
+      digest?: string
+    }
   | { kind: 'assistant'; at?: string; text: string }
   | { kind: 'thinking'; at?: string; text: string }
   | ({ kind: 'tool_use'; at?: string; name: string; id?: string } & Foldable)
