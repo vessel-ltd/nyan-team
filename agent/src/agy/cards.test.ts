@@ -12,7 +12,7 @@ import { AgyCards, agyCard, agyCardTool, agyDelivery, agyDeliveryMessage, agyQue
 import type { AgyCardMark } from './keys.ts'
 import { agyCardAt, agyOwnRows, noteAgyBlocked, resetAgyBlockedForTest, resetAgyCardNamesForTest, transcriptPathOf } from './sessions.ts'
 import { readTailRecords } from './pending.ts'
-import { noteUnlisted, resetAgyUnlistedForTest } from './screen.ts'
+import { noteUnlisted, resetAgyUnlistedForTest, parseApproval } from './screen.ts'
 
 const A = '062a8f25-9451-42f3-ae93-34a208e99365'
 const PID = 4242
@@ -1584,6 +1584,10 @@ test('★★ list (agy 1.5.16): the oldest asking subagent comes to the phone �
   resetPending()
   await new AgyCards(withScreen(l, () => list.replace('Planet Asker 2) · Gemini 4 Neon  Blocked · AskQuestion', 'Planet Asker 2) · Gemini 4 Neon  Thinking'))).sync()
   assert.equal(agyCards().length, 0)
+  // ⚠️ nor is a workflow's worker that asks one of them (it has no call here)
+  resetPending()
+  await new AgyCards(withScreen(l, () => list.replace('● Agent(self: Planet Asker 2) · Gemini 4 Neon', '● Build check › tester'))).sync()
+  assert.equal(agyCards().length, 0)
   // ⚠️ a listed one asks what the phone does not take, a killed one's leftover is not listed: counted over all calls
   //    (codex · agy review: the counts matched and the leftover's card came back after every failed answer)
   kid(K2, A, 1, [{ name: 'ask_question', args: { questions: [{ question: 'Twin?', options: ['x', 'x'] }] } }], BASE - 18)
@@ -1698,6 +1702,52 @@ test('★★ subagent approval (agy 1.5.16): a card when the list shows every pe
   // still blocked on the list right after (agy redraws): not raised again for the same call
   await cards.sync()
   assert.equal(agyCards().length, 0)
+  // ★ 1.6.1: the same with the parent's status file saying a subagent waits, and a background command in the list
+  resetPending()
+  l.setState({ tool_confirmation_pending: true, agent_state: 'idle', version: '1.6.1', subagents: [{ name: 'self', role: 'p0', status: 'waiting' }, { name: 'self', role: 'p1', status: 'running' }] }, BASE)
+  shown = list('Blocked · Bash').replace(`\n${rule}\n? for shortcuts`, `\n  ● [12:49:15] sleep 240 running\n${rule}\n[Gemini 4 Neon] p | a title | high\n  auto | weekly 100% left`)
+  assert.match(shown, /sleep 240/)
+  await new AgyCards(deps).sync()
+  assert.deepEqual(agyCards().map((x) => x.summary), ['make test'])
+  // ★ approved on the PC in the subagent's own view (the list unread): the status file says nobody waits ⇒ the card goes
+  shown = list('Blocked · Bash')
+  resetPending()
+  const c161 = new AgyCards(deps)
+  await c161.sync()
+  assert.equal(agyCards().length, 1)
+  shown = '  main › self\n  ID: 70039de1-d758-4556-afa8-5d36b9625540\n  ↑/↓ scroll · shift+k kill · esc back'
+  await c161.sync()
+  assert.equal(agyCards().length, 1, 'still waiting: kept while unread')
+  const of161 = (flag: boolean): void => l.setState({ tool_confirmation_pending: flag, agent_state: 'idle', version: '1.6.1', subagents: [{ name: 'self', role: 'p0', status: flag ? 'waiting' : 'running' }, { name: 'self', role: 'p1', status: 'running' }] }, BASE)
+  // ★ another subagent waits too, and the PC shows this one's view: its approval still offered, then decided there
+  const viewOf = (hint: string): string => `  main › self\n  ● running\n  ID: ${K1}\n  ↑/↓ scroll${hint} · shift+k kill · esc back`
+  shown = viewOf(' · a respond')
+  await c161.sync()
+  assert.equal(agyCards().length, 1, 'still offered there')
+  // (the footer wrapped, its "a respond" out of the rows read: the view still says what it waits for)
+  shown = viewOf('').replace('  ↑/↓ scroll', '  ⚠ Approval Required\n  Bash\n  Command\n  touch a.txt\n  ────────────────────\n  ↑/↓ scroll')
+  assert.notEqual(parseApproval(shown), undefined)
+  await c161.sync()
+  assert.equal(agyCards().length, 1, 'still asked there')
+  shown = viewOf('')
+  await c161.sync()
+  assert.equal(agyCards().length, 0, 'decided there, the flag up for the other')
+  shown = list('Blocked · Bash')
+  resetPending()
+  await c161.sync()
+  assert.equal(agyCards().length, 1)
+  of161(false)
+  shown = '  main › self\n  ID: 70039de1-d758-4556-afa8-5d36b9625540\n  ↑/↓ scroll · shift+k kill · esc back'
+  await c161.sync()
+  assert.equal(agyCards().length, 0)
+  of161(true)
+  // ⚠️ the subagent's command runs and a workflow's worker waits: not a card for the running command (codex review)
+  resetPending()
+  shown = list('Echo make · 3s').replace(`\n${rule}\n? for shortcuts`, `\n  ● Build check › tester  Blocked · Bash · 6s\n${rule}\n? for shortcuts`)
+  assert.match(shown, /tester/)
+  await new AgyCards(deps).sync()
+  assert.equal(agyCards().length, 0)
+  state('1.5.16')
   // ⚠️ the list shows it running (approved on the PC): the count no longer matches ⇒ no card
   resetPending()
   shown = list('Echo make · 3s')

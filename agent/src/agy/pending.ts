@@ -36,6 +36,8 @@ export interface TurnEnd {
   afterPrompt?: true
   /** ★ The turn ended with the model's answer (not stopped, not declined, not an error) */
   answered: boolean
+  /** ★ The turn was stopped (ESC): its last response says `CANCELED` (agy 1.5.22+). An older one only lacks an answer */
+  canceled?: true
   /** When that answer was written (epoch ms, from its `created_at`; agy writes whole seconds) */
   answeredAt?: number
   /**
@@ -127,6 +129,13 @@ export function turnEnd(records: readonly Record<string, unknown>[]): TurnEnd {
       return withTurn({ ...(turn === undefined ? {} : { turn }), answered: false, ...(Number.isFinite(at) ? { erroredAt: at } : {}) })
     }
     if (type !== 'PLANNER_RESPONSE') return withTurn({ ...(turn === undefined ? {} : { turn }), answered: false })
+    // ★★ A response that was stopped (ESC: `CANCELED`, agy 1.5.22+) or failed (`ERROR`, its ERROR_MESSAGE follows a moment
+    //    later) is not an answer, whatever text it holds: measured on 1.6.1, an ESC while thinking leaves an empty one and
+    //    an ESC while writing one with the text so far (20,000 characters once) — both rang "done". ⚠️ By the status, never
+    //    by an empty content. Nor is a call in it one that waits for a person.
+    if (r['status'] === 'CANCELED' || r['status'] === 'ERROR') {
+      return withTurn({ ...(turn === undefined ? {} : { turn }), answered: false, ...(r['status'] === 'CANCELED' ? { canceled: true as const } : {}) })
+    }
     const calls = Array.isArray(r['tool_calls']) ? (r['tool_calls'] as unknown[]) : []
     if (calls.length === 0) {
       const at = typeof r['created_at'] === 'string' ? Date.parse(r['created_at']) : NaN

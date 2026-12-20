@@ -1545,3 +1545,57 @@ test('★ after an unreadable start-up `done`, a recent answer held `idle` for a
   await r.n.look()
   assert.deepEqual(r.sent.map((f) => f.label), ['完了'])
 })
+
+test('★★ a wait that comes and goes after the turn ended (a hidden workflow worker, agy 1.6.1): "done" is not told again for the same answer (agy review)', async () => {
+  const r = rig()
+  await r.n.look()
+  r.set('working', [user(0)])
+  await r.n.look()
+  const first = [user(0), { step_index: 1, type: 'PLANNER_RESPONSE', content: 'The workflow runs.' }]
+  r.set('done', first)
+  await r.n.look()
+  for (const at of ['2026-11-20T00:01:00Z', '2026-11-20T00:02:00Z']) {
+    r.set('waiting', first, at)
+    await r.n.look()
+    r.set('done', first)
+    await r.n.look()
+    await r.n.look()
+  }
+  assert.deepEqual(r.sent.map((f) => f.label), ['完了', '要対応', '要対応'], 'each wait rings; the old answer does not')
+  // the workflow's end makes agy answer again: told
+  r.set('done', [...first, { step_index: 2, type: 'SYSTEM_MESSAGE', content: 'ended' }, { step_index: 3, type: 'PLANNER_RESPONSE', content: 'All done.' }])
+  await r.n.look()
+  assert.equal(r.sent.at(-1)!.label, '完了')
+  assert.equal(r.sent.length, 4)
+})
+
+test('★ another turn whose answer has the same step number (a conversation rewound) is told', async () => {
+  const r = rig()
+  await r.n.look()
+  const reply = { step_index: 2, type: 'PLANNER_RESPONSE', content: 'Done.' }
+  for (const turn of [0, 1]) {
+    r.set('working', [user(turn)])
+    await r.n.look()
+    r.set('done', [user(turn), reply])
+    await r.n.look()
+  }
+  assert.deepEqual(r.sent.map((f) => f.label), ['完了', '完了'])
+})
+
+test('★ the same after the agent restarted: an answer already there at the start is not told once a worker’s wait is over (codex review)', async () => {
+  const r = rig()
+  const first = [user(0), { step_index: 1, type: 'PLANNER_RESPONSE', content: 'The workflow runs.' }]
+  r.set('done', first)
+  await r.n.look()
+  r.set('waiting', first, '2026-11-20T00:01:00Z')
+  await r.n.look()
+  r.set('done', first)
+  await r.n.look()
+  assert.deepEqual(r.sent.map((f) => f.label), ['要対応'])
+  // a newer answer of the same turn is
+  r.set('working', [...first, { step_index: 2, type: 'SYSTEM_MESSAGE', content: 'ended' }])
+  await r.n.look()
+  r.set('done', [...first, { step_index: 2, type: 'SYSTEM_MESSAGE', content: 'ended' }, { step_index: 3, type: 'PLANNER_RESPONSE', content: 'All done.' }])
+  await r.n.look()
+  assert.deepEqual(r.sent.map((f) => f.label), ['要対応', '完了'])
+})

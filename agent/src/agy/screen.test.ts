@@ -4,7 +4,33 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { surveyShown, approvalChoicesShown, approvalShows, ownApprovalShows, rowsShowCommand, childViewOf, dialogFits, inChildView, inputBoxOf, inputRowOf, listAgy, listFocused, parseApproval, parseBanner, parseDialog, parseSubagentList, readAgyScreen, respondOffered, slashPicked, viewOwnerOf, sameQuestionText, showsQuestion } from './screen.ts'
+import {
+  approvalChoicesShown,
+  approvalShows,
+  childViewOf,
+  dialogFits,
+  inChildView,
+  inputBoxOf,
+  inputRowOf,
+  listAgy,
+  listFocused,
+  noOwnApprovalShown,
+  ownApprovalShows,
+  parseApproval,
+  parseBanner,
+  parseDialog,
+  parseSubagentList,
+  readAgyScreen,
+  readSubagentEntries,
+  respondOffered,
+  rowsShowCommand,
+  sameQuestionText,
+  showsQuestion,
+  slashPicked,
+  surveyShown,
+  viewOwnerOf,
+} from './screen.ts'
+import { v161 } from './screens161.testdata.ts'
 
 // ★ Screens as the relay rebuilt them from agy 1.5.13 (2026-11-21), trimmed
 const batch = [
@@ -519,4 +545,145 @@ test('★ AGY-1: a parent\'s top row that only looks like a header is the parent
   // the measured screens keep their owners
   assert.equal(viewOwnerOf(parentOwn), 'parent')
   assert.deepEqual(viewOwnerOf(v16.childApprovalOpen), { child: '1788a5a6-a988-4356-bcaf-5f50e974aa73' })
+})
+
+// ★★ agy 1.6.1 with the person's own two-row status line (measured 2026-12-20)
+test('★★ 1.6.1: a subagent’s view is told with a status line of several rows under its footer', () => {
+  const Q1 = '1788a5a6-a988-4356-bcaf-5f50e974aa73'
+  assert.equal(inChildView(v161.child), true)
+  assert.equal(childViewOf(v161.child), Q1)
+  assert.equal(respondOffered(v161.child), true)
+  assert.equal(approvalShows(v161.child, 'touch child-q1.txt'), true)
+  assert.equal(parseApproval(v161.child)!.choices, undefined)
+  assert.deepEqual(viewOwnerOf(v161.childOpen), { child: Q1 })
+  assert.equal(approvalChoicesShown(v161.childOpen), true)
+  assert.equal(respondOffered(v161.childOpen), false)
+  assert.equal(inChildView(v161.childDone), true)
+  assert.equal(respondOffered(v161.childDone), false, 'decided: nothing to open')
+  // ⚠️ the same words in the parent's output or in its box are not a footer (the box's rule is under them)
+  const rule = '─'.repeat(60)
+  for (const words of ['  a respond · shift+k kill · esc back']) {
+    assert.equal(inChildView([words, rule, '>', rule, 'status one', 'status two'].join('\n')), false)
+    assert.equal(inChildView([rule, `> x ·${words}`, rule, 'status one', 'status two'].join('\n')), false)
+  }
+})
+
+test('★★ 1.6.1: the list with a background command and a workflow’s worker among the subagents', () => {
+  const rows = parseSubagentList(v161.twoWaiting)!
+  assert.deepEqual(rows.map((r) => [r.name, r.blockedOn, r.other, r.focused]), [
+    ['self: File Creator Q2', 'Bash', undefined, false],
+    ['self: File Creator Q1', 'Bash', undefined, false],
+    ['sleep 240 running', undefined, true, false],
+  ])
+  assert.deepEqual(readSubagentEntries(v161.twoWaiting), [
+    { name: 'self: File Creator Q2', blockedOn: 'Bash' },
+    { name: 'self: File Creator Q1', blockedOn: 'Bash' },
+  ])
+  // the background command first
+  assert.deepEqual(parseSubagentList(v161.taskFirst)!.map((r) => r.blockedOn), [undefined, 'Bash'])
+  // a workflow: its hidden worker waits; the workflow's own row waits for nobody
+  assert.deepEqual(parseSubagentList(v161.workflowWorker)!.map((r) => [r.blockedOn, r.other]), [['Bash', true], [undefined, true]])
+  assert.deepEqual(readSubagentEntries(v161.workflowWorker)!.map((r) => r.blockedOn), ['Bash'])
+  // a command whose words look like a wait is the command's
+  assert.deepEqual(readSubagentEntries(v161.taskFirst.replace(/sleep \d+ running/, 'echo  Blocked · Bash · 6s'))!.map((r) => r.blockedOn), ['Bash'])
+  // focus on any of them is the list's, never the input box (a lone background command's row sits between two rules too)
+  for (const s of [v161.listFocused, v161.taskFocused]) {
+    assert.equal(listFocused(s), true)
+    assert.equal(inputRowOf(s), '')
+    assert.deepEqual(inputBoxOf(s), [''])
+  }
+  const lone = v161.taskFocused.replace(/\n {2}● Agent[^\n]*/g, '')
+  assert.equal(listFocused(lone), true)
+  assert.equal(inputRowOf(lone), '', 'the box, not the row')
+  // ⚠️ a row of a kind not known: the list is not read
+  assert.equal(parseSubagentList(v161.twoWaiting.replace('● [12:49:15] sleep 240 running', '◆ something new')), undefined)
+  assert.equal(readSubagentEntries(v161.twoWaiting.replace('  ● [12:49:15] sleep 240 running', '◆ something new')), undefined)
+})
+
+test('★★ 1.6.1: the parent’s own approval under its own status line; its input box on the screen says no approval of its own', () => {
+  assert.equal(ownApprovalShows(v161.ownWithChild, 'touch parent-c.txt'), true)
+  assert.equal(ownApprovalShows(v161.ownWithChild, 'touch child-c.txt'), false, 'the child’s, in the banner')
+  // (the conversation's title in the status line says "esc": not what the key does / agy review)
+  assert.equal(ownApprovalShows(v161.ownWithChild.replace(/\| ctx/, '| Fix esc handling | ctx'), 'touch parent-c.txt'), true)
+  // what ESC does is said and is not "cancel": not read
+  assert.equal(ownApprovalShows(v161.ownWithChild.replace('tab Amend', 'tab Amend · esc back'), 'touch parent-c.txt'), false)
+  assert.equal(ownApprovalShows(v161.ownWithChild.replace(/ *↑\/↓ Navigate[^\n]*/, ''), 'touch parent-c.txt'), false, 'no footer')
+  assert.equal(noOwnApprovalShown(v161.ownWithChild), false)
+  for (const s of [v161.twoWaiting, v161.workflowWorker, v161.taskFirst]) assert.equal(noOwnApprovalShown(s), true)
+  for (const s of [v161.child, v161.childOpen, '', 'garbled']) assert.equal(noOwnApprovalShown(s), false)
+})
+
+test('★ AGY-1 with the person’s own status line: a header-like top row over the parent’s input box', () => {
+  assert.equal(viewOwnerOf(`docs › guide\n${v161.twoWaiting}`), 'parent')
+  assert.equal(viewOwnerOf(`docs › guide\n  text\n  status one\n  status two`), undefined, 'no box: not known')
+})
+
+test('★ a subagent’s view whose id is off the screen is not the parent’s, though its text holds something like an input box', () => {
+  const rule = '─'.repeat(60)
+  const child = ['  main › self: Runner', '  text', rule, '> quoted', rule, '  more', '  ↑/↓ scroll · shift+k kill · esc back', 'status one', 'status two'].join('\n')
+  assert.equal(inChildView(child), true)
+  assert.notEqual(inputBoxOf(child), undefined)
+  assert.equal(viewOwnerOf(child), undefined)
+})
+
+test('★★ 1.6.1: a worker’s row wrapped before its "›" is a row of its own, not the end of the one above (codex review)', () => {
+  const worker = v161.workflowWorker.split('\n').find((l) => /^ *● .* › /.test(l))!
+  const title = /● (.+?) › /.exec(worker)![1]!
+  const [a, b] = [title.split(' ').slice(0, 2).join(' '), title.split(' ').slice(2).join(' ')]
+  const wrapped = worker.replace(title, `${a}\n  ${b}`)
+  const agent = '  ● Agent(self: Runner) · Gemini 4 Neon  Blocked · Bash · 9s'
+  const s = v161.workflowWorker.replace(worker, `${agent}\n${wrapped}`)
+  assert.deepEqual(readSubagentEntries(s)?.map((e) => e.blockedOn), ['Bash', 'Bash'])
+  // the same row focused: the list's, not a draft
+  const focused = s.replace(`  ● ${a}`, `> ● ${a}`)
+  assert.equal(listFocused(focused), true)
+  assert.deepEqual(inputBoxOf(focused), [''])
+  // cut short before it says what it is: cannot be told; whole and of a kind not known: the list is not read
+  assert.deepEqual(readSubagentEntries(s.replace(wrapped, '  ● A long title that is…'))?.map((e) => e.cut), [undefined, true])
+  assert.equal(readSubagentEntries(s.replace(wrapped, '  ● Something new  Blocked · Bash · 4s')), undefined)
+})
+
+test('★★ the parent’s input box at the bottom: no approval of its own, whatever is written above it or drafted in it (codex review)', () => {
+  const rule = '─'.repeat(60)
+  const bottom = (box: string[]) => ['  1. First step', '  2. Then this', rule, ...box, rule, 'status one', 'status two'].join('\n')
+  assert.equal(noOwnApprovalShown(bottom(['>'])), true)
+  assert.equal(noOwnApprovalShown(bottom(['> a draft', '  of two rows'])), true)
+  // ⚠️ a past message is drawn as a box too: the dialog under it is what is up
+  const past = [rule, '> run it', rule, '  ok', rule, '  Bash command', '    ls', '  > 1. Yes', '    2. No, cancel', '  ↑/↓ Navigate · tab Amend', 'status one'].join('\n')
+  assert.notEqual(inputBoxOf(past), undefined)
+  assert.equal(noOwnApprovalShown(past), false)
+  assert.equal(noOwnApprovalShown(past.replace(/ {2}> 1[^]*cancel\n/, '')), false, 'its choices off the screen: its key row')
+  assert.equal(noOwnApprovalShown(past.replace(/ {2}↑[^]*Amend\n/, '')), false, 'its key row off the screen: its choices')
+  // ⚠️ a subagent's view whose text holds such a box, its header or its footer off the screen
+  const foot = '  ↑/↓ scroll · shift+k kill · esc back'
+  assert.equal(noOwnApprovalShown([rule, '> quoted', rule, '  more', foot].join('\n')), false)
+  assert.equal(noOwnApprovalShown(['  main › self: Runner', '  ID: 1788a5a6-a988-4356-bcaf-5f50e974aa73', rule, '> quoted', rule, '  more'].join('\n')), false)
+})
+
+test('★ 1.6.1: a status line that draws its own divider under a subagent’s footer (codex review)', () => {
+  const divided = (s: string): string => s.replace('\n[Gemini 4 Neon] p', `\n${'─'.repeat(80)}\n[Gemini 4 Neon] p`)
+  for (const s of [v161.child, v161.childOpen]) {
+    assert.notEqual(divided(s), s)
+    assert.deepEqual(viewOwnerOf(divided(s)), { child: '1788a5a6-a988-4356-bcaf-5f50e974aa73' })
+  }
+  assert.equal(inChildView(divided(v161.child)), true)
+  assert.equal(respondOffered(divided(v161.child)), true)
+  assert.equal(approvalChoicesShown(divided(v161.childOpen)), true)
+  // ⚠️ its own rules are indented: what is above the last of them is its text, not a footer
+  const text = ['  main › self: Runner', '  ID: 1788a5a6-a988-4356-bcaf-5f50e974aa73', '  a respond · shift+k kill · esc back', `  ${'─'.repeat(60)}`, '  more', 'status'].join('\n')
+  assert.equal(inChildView(text), false)
+})
+
+test('★★ the list hidden (a menu): a past turn’s steps above the input box are not read as one (agy review)', () => {
+  const rule = '─'.repeat(60)
+  const under = (steps: string[]): string => [rule, '> start two', rule, ...steps, rule, '> /', '  /compact  Compact the conversation now', 'status one'].join('\n')
+  assert.equal(readSubagentEntries(under(['● Spawned 2 subagents'])), undefined, 'flush left: a step')
+  // the same shape indented, with a prompt below it (the box's own rule under the list, as agy draws it)
+  const past = [rule, '> start two', rule, '  ● Agent(self: Old) · Gemini 4 Neon  Blocked · Bash · 9s', rule, '> next', rule, 'status one'].join('\n')
+  assert.equal(readSubagentEntries(past), undefined)
+  assert.equal(parseSubagentList(past), undefined)
+  assert.equal(parseSubagentList(past.replace(`\n> next\n${rule}`, ''))?.length, 1)
+  assert.equal(readSubagentEntries(past.replace(`\n> next\n${rule}`, ''))?.length, 1)
+  // a kind not known, wrapped right before its time: not read either
+  assert.equal(readSubagentEntries([rule, '>', rule, '  ● Something new  Blocked ·', '  4s', rule, 'status one'].join('\n')), undefined)
 })

@@ -23,6 +23,7 @@
 import { open } from 'node:fs/promises'
 import { basename } from 'node:path'
 import type { TitleSource } from '../../../shared/types.ts'
+import { unwrapPasted } from './pasted.ts'
 
 export const HEAD_BYTES = 8 * 1024
 export const TAIL_BYTES = 64 * 1024
@@ -119,13 +120,16 @@ export function extractUserText(rec: Rec): string | undefined {
   if (!message || typeof message !== 'object') return undefined
   const content = (message as Rec)['content']
   let text: string | undefined
+  // ★ A pasted first prompt is a title too (its wrapper starts with "<" / `pasted.ts`)
   if (typeof content === 'string') {
-    text = content
+    text = unwrapPasted(content)
   } else if (Array.isArray(content)) {
     const parts: string[] = []
     for (const block of content) {
       if (block && typeof block === 'object' && (block as Rec)['type'] === 'text') {
-        const t = str((block as Rec)['text'])
+        // (each block on its own: joined, the closing tag is not at a line's end any more / agy review)
+        const raw = (block as Rec)['text']
+        const t = str(typeof raw === 'string' ? unwrapPasted(raw) : raw)
         if (t) parts.push(t)
       }
     }

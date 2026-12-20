@@ -44,7 +44,7 @@ import { detailOf, hiddenIn, summarize, waitForDecision, withGeneration } from '
 import { shouldAutoApprove } from '../autoApprove.ts'
 import { agyGrantOwner, type AgyGrantOwner } from './grants.ts'
 import { aliveProcStartSync } from '../claude/sessionIndex.ts'
-import { agyLocksOf, agyPaneOf, withLocksProbed, agyPidFiles, agyRow, agyShared, readAgyPidFile, sweepAgyPidFiles, transcriptPathOf, type AgyDeps, type AgyState } from './sessions.ts'
+import { flagsChildren, agyLocksOf, agyPaneOf, withLocksProbed, agyPidFiles, agyRow, agyShared, readAgyPidFile, sweepAgyPidFiles, transcriptPathOf, type AgyDeps, type AgyState } from './sessions.ts'
 import { callBeforeState, readTailRecords, turnEnd, type PendingCall } from './pending.ts'
 import type { AgyCardFailure, AgyCardMark, AgyChildApprovalMark, AgyQuestionAnswer, AgyQuestionFailure, AgyQuestionMark } from './keys.ts'
 import { agyQuestionInteraction, parseAgyQuestion, questionTextsOf, skipSteps, type AgyAnswerPlan, type AgyQuestion, type AgyStep } from './questions.ts'
@@ -781,7 +781,9 @@ export class AgyCards {
       // ⚠️ Only when every asking one is in the list (as many rows blocked on a question as calls asking — all of them,
       //    also ones the phone does not take): a killed one's leftover question is not, and its card could never be
       //    answered (codex · agy review)
-      const listed = rows.filter((r) => r.blockedOn === 'AskQuestion').length
+      //    ⚠️ Subagents only: a workflow's worker has no call here (its wait beside a call that merely runs made the counts
+      //    match, and a card for the wrong one / codex review)
+      const listed = rows.filter((r) => !r.other && r.blockedOn === 'AskQuestion').length
       // ⚠️ And the answer can go into the list: nothing typed in the PC's box (codex · agy review: a card the answer always
       //    refused came back after each try)
       const box = inputBoxOf(screen)
@@ -916,6 +918,9 @@ export class AgyCards {
       const conv = st.conversationId
       // (the parent idle with nothing of its own up, children running, an agy with the list)
       if (st.confirmationPending || !st.subagentsActive || st.agentState !== 'idle' || !listAgy(st.version)) continue
+      // ★ agy 1.5.28+ says in its status file that nobody waits: no card, and one up goes also while the list cannot be
+      //   read (approved on the PC in the subagent's view, its command running / codex review)
+      if (flagsChildren(st.version) && !st.childConfirmation) continue
       const found = agyChildQuestions(st, conv, deps.home, tail)
       if (!found.known) continue
       const calls = found.calls.filter((c) => c.call.at !== undefined && !agyUnlisted({ pid, child: c.child, step: c.call.step, index: c.call.index, callAt: c.call.at }))
@@ -945,11 +950,17 @@ export class AgyCards {
       const screen = await (this.#deps.readScreen ?? readAgyScreen)(pane.socketPath)
       const rows = screen !== undefined && !inChildView(screen) && viewOwnerOf(screen) === 'parent' && parseDialog(screen) === undefined ? parseSubagentList(screen) : undefined
       if (rows === undefined) {
-        unread.add(conv)
+        // ★ Except the card of the very subagent whose view the PC shows with nothing to answer: decided there, though
+        //   another one still waits (codex review: it stayed, and the leader was not told of the other). ⚠️ Not while the
+        //   view still says "Approval Required" (a footer wrapped on a narrow terminal hides "a respond" / codex review)
+        const up = this.#caRaised.get(conv)
+        const decided = up !== undefined && screen !== undefined && childViewOf(screen) === up.mark.child.toLowerCase() && !respondOffered(screen) && parseApproval(screen) === undefined
+        if (!decided) unread.add(conv)
         continue
       }
       // ★ Every pending call waits for its approval only when the counts match (fail-closed: no card otherwise)
-      const blocked = rows.filter((r) => r.blockedOn !== undefined && r.blockedOn !== 'AskQuestion').length
+      //   ⚠️ Subagents only, as for questions (a worker's wait beside a command that runs: its card for the wrong one)
+      const blocked = rows.filter((r) => !r.other && r.blockedOn !== undefined && r.blockedOn !== 'AskQuestion').length
       this.#caBlocked.set(conv, { look: this.#begun, blocked })
       if (blocked !== calls.length) continue
       // ⚠️ Something typed in the PC's box: the answer cannot go into the list (it would loop, answered "changed" each

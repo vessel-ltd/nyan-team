@@ -263,17 +263,49 @@ export function surveyShown(screen: string): boolean {
   })
 }
 
+/** A view's footer is looked for in this many rows at the most from the bottom (the rest is the status line's) */
+const FOOTER_DEPTH = 6
+
+/**
+ * ★★ The bottom rows of the screen, trimmed, blank ones left out: where a view's footer is, with the status line under it.
+ * ⚠️ The person's own status line can be several rows (the footer was looked for in the last two or three only: with a
+ *    two-row one — the user's, 2026-12-20 — no subagent's view was recognized, and every answer to a subagent's approval
+ *    from the phone failed). ⚠️ Only rows under the last rule: the parent's input box closes with one, so its output above
+ *    it is never read as a footer.
+ */
+function footerRows(screen: string): string[] {
+  const rows = screen.split('\n').map((l) => l.trimEnd()).filter((l) => l !== '')
+  // ★ A subagent's view (its header says so) draws its own rules indented: a flush-left one there is the status line's
+  //   (codex review: a status line with a divider hid the footer above it)
+  const child = headerChild(screen) !== undefined
+  let from = Math.max(0, rows.length - FOOTER_DEPTH)
+  for (let i = rows.length - 1; i >= from; i--) if (RULE_LIKE.test(rows[i]!.trim()) && !(child && /^\S/.test(rows[i]!))) from = i + 1
+  return rows.slice(from).map((l) => l.trim())
+}
+
+/** The id a subagent's view names in its header ("main › self", then "ID: <id>"); undefined = no such header */
+function headerChild(screen: string): string | undefined {
+  const rows = screen.split('\n').map((l) => l.trim())
+  const head = rows.findIndex((l) => l !== '')
+  if (head < 0 || !/^\S.* › \S/.test(rows[head]!)) return undefined
+  for (const l of rows.slice(head + 1, head + 4)) {
+    const m = /^ID: ([0-9a-fA-F-]{8,})$/.exec(l)
+    if (m) return m[1]!.toLowerCase()
+  }
+  return undefined
+}
+
 /**
  * ★ The screen shows a subagent's view, not the parent's: its footer is the last row (but the status line under it)
  * and says "shift+k kill · esc back" (codex review: the parent's output saying "kill" and "esc back" near the bottom
  * was read as a child's view)
  */
 export function inChildView(screen: string): boolean {
-  const rows = screen.split('\n').map((l) => l.trim()).filter((l) => l !== '')
+  const rows = footerRows(screen)
   const footer = /(?:^|·\s)shift\+k kill · esc back$/
   // ★ agy wraps the footer between hints (dropping the " · "): "… shift+k kill" / "esc back" at 104 columns with
   //   "auto" in the status line (measured 2026-11-22: a send was refused as "not back to the parent's view")
-  for (let i = Math.max(0, rows.length - 2); i < rows.length; i++) {
+  for (let i = 0; i < rows.length; i++) {
     if (footer.test(rows[i]!) || (i > 0 && footer.test(`${rows[i - 1]} · ${rows[i]}`))) return true
   }
   return false
@@ -290,16 +322,17 @@ export function viewOwnerOf(screen: string): { child: string } | 'parent' | unde
   const head = rows.findIndex((l) => l !== '')
   if (head < 0) return undefined
   if (!/^\S.* › \S/.test(rows[head]!)) return 'parent'
-  for (const l of rows.slice(head + 1, head + 4)) {
-    const m = /^ID: ([0-9a-fA-F-]{8,})$/.exec(l)
-    if (m) return { child: m[1]!.toLowerCase() }
-  }
+  const child = headerChild(screen)
+  if (child !== undefined) return { child }
   // ★ A top row that only looks like a header ("docs › guide" scrolled up from the parent's output) on the parent's own
   //   view: its last row is the parent's footer — "? for shortcuts" (idle) or "esc to cancel" (working, or its own
   //   approval open). A subagent's view or dialog ends otherwise (measured 1.5.16 / 1.5.17). (Review AGY-1: every phone
   //   action on that agy stopped until a key was pressed on the PC.)
   const last = rows.filter((l) => l !== '').pop() ?? ''
   if (/^(?:\? for shortcuts|esc to cancel)(?:\s|$)/.test(last)) return 'parent'
+  // ★ The person's own status line takes that row: the parent's input box then (a subagent's view has none, and its own
+  //   rules are indented)
+  if (!inChildView(screen) && inputBoxOf(screen) !== undefined) return 'parent'
   return undefined
 }
 
@@ -442,6 +475,11 @@ export function inputRowOf(screen: string): string | undefined {
  * ("> /codesearch …" / "  /config …" / "  ↑/↓ Navigate …") is followed by the footer, not by a rule.
  */
 export function inputBoxOf(screen: string): string[] | undefined {
+  return inputBoxAt(screen)?.box
+}
+
+/** The box as `inputBoxOf`, with the row of the rule that closes it */
+function inputBoxAt(screen: string): { box: string[]; end: number } | undefined {
   if (surveyShown(screen)) return undefined
   const rows = screen.split('\n').map((l) => l.replace(/\s+$/, ''))
   for (let i = rows.length - 2; i >= 1; i--) {
@@ -454,7 +492,7 @@ export function inputBoxOf(screen: string): string[] | undefined {
       // (the mode hint shows only in an empty box: one row)
       if (RULE.test(rows[j]!)) {
         if (promptBelow(rows, j)) return undefined
-        return box.length === 1 && modeHint(m[1] ?? '', [...rows[i - 1]!].length) ? [''] : box
+        return { box: box.length === 1 && modeHint(m[1] ?? '', [...rows[i - 1]!].length) ? [''] : box, end: j }
       }
       if (rows[j] !== '' && !rows[j]!.startsWith('  ')) break
       box.push(rows[j]!.trim())
@@ -487,11 +525,33 @@ export interface SubagentRow {
   state: string
   /** The tool it waits on when blocked ("Bash", "AskQuestion", …) */
   blockedOn?: string
+  /** ★ Not a subagent: a background command, a workflow, or a workflow's worker (never opened from here) */
+  other?: true
 }
 
 const SUBAGENT_ROW = /^(>\s)?\s*● Agent\((.+?)\) · .+?\s{2,}(.+?) · \S+$/
-/** The list's focused row, whole or wrapped/cut short */
-const LIST_FOCUS = /^>\s*● Agent\(/
+/**
+ * ★★ What else that list holds (1.6.1, measured 2026-12-20; mixed in any order, and the arrows stop on them too):
+ *   - a background command or a running workflow: "● [12:49:15] sleep 240 running", "● [12:47:20] <title> · 0/1 agents running"
+ *   - a workflow's worker: "● <title> › <role>  Blocked · Bash · 6s" (not a subagent the parent's status line lists)
+ *   Read so that the list around them is read (one of them hid every subagent's wait). ⚠️ Never opened from here.
+ */
+const TASK_ROW = /^(>\s)?\s*● \[\d{1,2}:\d{2}:\d{2}\] (.+)$/
+const WORKER_ROW = /^(>\s)?\s*● (?!Agent\(|\[)(\S.*? › \S.*?)\s{2,}(.+?) · \S+$/
+/** The list's focused row, whole or wrapped/cut short. ⚠️ Any of them: a worker's title may wrap before its "›" (codex review) */
+const LIST_FOCUS = /^>\s*● \S/
+const TASK_START = /^(?:>\s)?\s*● \[\d{1,2}:\d{2}:\d{2}\] /
+
+function listRow(l: string): SubagentRow | undefined {
+  const task = TASK_ROW.exec(l)
+  if (task) return { focused: task[1] !== undefined, name: task[2]!, state: '', other: true }
+  const agent = SUBAGENT_ROW.exec(l)
+  const m = agent ?? WORKER_ROW.exec(l)
+  if (!m) return undefined
+  const state = m[3]!.trim()
+  const b = /^Blocked · (\S+)$/.exec(state)
+  return { focused: m[1] !== undefined, name: m[2]!, state, ...(b ? { blockedOn: b[1]! } : {}), ...(agent ? {} : { other: true as const }) }
+}
 
 /** ★ agy 1.5.16: the subagent list has the keyboard's focus (a key goes to the list, not the input box) */
 export function listFocused(screen: string): boolean {
@@ -508,7 +568,7 @@ function inSubagentList(rows: readonly string[], i: number): boolean {
   if (!LIST_FOCUS.test(rows[i]!)) return false
   let r = i - 1
   while (r >= 0 && !RULE.test(rows[r]!)) {
-    if (!SUBAGENT_ROW.test(rows[r]!) && !/^ {2}\S/.test(rows[r]!)) return false
+    if (listRow(rows[r]!) === undefined && !/^ {2}\S/.test(rows[r]!)) return false
     r--
   }
   if (r < 1) return false
@@ -518,8 +578,8 @@ function inSubagentList(rows: readonly string[], i: number): boolean {
 }
 
 /**
- * ★ The parent view's subagent list, top to bottom; undefined = none shown (no subagent running, or another view, or a
- *   list that cannot be read whole). ⚠️ Only the block between two flush-left rules right under the input box, made of
+ * ★ The parent view's subagent list, top to bottom (with the other rows it holds, `other`); undefined = none shown
+ *   (nothing running, or another view, or a list that cannot be read whole). ⚠️ Only the block between two flush-left rules right under the input box, made of
  *   list rows only (codex · agy review: a matching line of output elsewhere on the screen was read as a row)
  */
 export function parseSubagentList(screen: string): SubagentRow[] | undefined {
@@ -529,23 +589,23 @@ export function parseSubagentList(screen: string): SubagentRow[] | undefined {
     const top = rules[r - 1]!
     const end = rules[r]!
     if (end - top < 2) continue
+    // ⚠️ A prompt below it: a past turn's text, as in `readSubagentEntries` (agy review)
+    if (promptBelow(lines, end)) continue
     const block = lines.slice(top + 1, end)
-    if (!block.every((l) => SUBAGENT_ROW.test(l))) continue
+    const read = block.map(listRow)
+    if (!read.every((x) => x !== undefined)) continue
     // the input box right above: "────" / "> …" (or ">") / … / "────"
     const above = rules[r - 2]!
     if (!/^>(?: |$)/.test(lines[above + 1] ?? '')) continue
-    return block.map((l) => {
-      const m = SUBAGENT_ROW.exec(l)!
-      const state = m[3]!.trim()
-      const b = /^Blocked · (\S+)$/.exec(state)
-      return { focused: m[1] !== undefined, name: m[2]!, state, ...(b ? { blockedOn: b[1]! } : {}) }
-    })
+    return read
   }
   return undefined
 }
 
 /** A list entry's first row (the focused one starts "> ") */
-const LIST_ENTRY = /^(?:>\s)?\s*● Agent\(/
+const READ_WHOLE = / · \d+[hms](?:\d+[ms])*$/
+// ⚠️ Indented, or the focused one: flush left it is a step in the conversation ("● Spawned 2 subagents" / agy review)
+const LIST_ENTRY = /^(?:>\s+|\s+)● \S/
 
 /**
  * ★ The parent's subagent list read for what each entry waits on, also with wrapped rows (a long name or step folds onto
@@ -563,6 +623,9 @@ export function readSubagentEntries(screen: string): { name: string; blockedOn?:
     if (end - top < 2) continue
     const block = lines.slice(top + 1, end)
     if (!LIST_ENTRY.test(block[0]!)) continue
+    // ⚠️ With a prompt below it, it is a past turn's answer, not the list under the input box (agy review: the list hidden
+    //    by a menu, the answer above was read as one)
+    if (promptBelow(lines, end)) continue
     // the input box right above: "────" / "> …" (or ">") / … / "────"
     if (!/^>(?: |$)/.test(lines[rules[r - 2]! + 1] ?? '')) continue
     const entries: string[] = []
@@ -572,7 +635,11 @@ export function readSubagentEntries(screen: string): { name: string; blockedOn?:
       else if (/^\s+\S/.test(l) && entries.length > 0) entries[entries.length - 1] += `  ${l.trim()}`
       else return undefined
     }
-    return entries.map((e) => {
+    // (a background command or a workflow waits for nobody / its words are the command's own)
+    const waiters = entries.filter((e) => !TASK_START.test(e))
+    // ⚠️ A whole row that is neither a subagent nor a worker: a kind not known, the list is not read
+    if (waiters.map((e) => e.replace(/\s+/g, ' ').trim()).some((e) => !/● Agent\(| › \S/.test(e) && READ_WHOLE.test(e))) return undefined
+    return waiters.map((e) => {
       const t = e.replace(/\s+/g, ' ').trim()
       // ★ The state comes after a gap of two spaces ("<model>  Blocked · Bash · 37s"), at the row's end (before its time,
       //   or cut short): not words inside a running step (codex review: "Searching for Blocked · Bash · 6s" read as a wait)
@@ -582,7 +649,7 @@ export function readSubagentEntries(screen: string): { name: string; blockedOn?:
       const name = /● Agent\((.+?)\) · /.exec(t)?.[1] ?? t
       // ★ Read whole only when it ends in its time (" · 37s", " · 1m6s"): a row cut short anywhere ("· Gemi…", "Blo…",
       //   "Blocked · …") cannot say what it waits on (codex · agy review, rounds 8–9: each cut was read as running)
-      const whole = / · \d+[hms](?:\d+[ms])*$/.test(t)
+      const whole = READ_WHOLE.test(t)
       return { name, ...(whole && b ? { blockedOn: b[1]! } : {}), ...(whole ? {} : { cut: true as const }) }
     })
   }
@@ -603,8 +670,7 @@ export function listAgy(version: string | undefined): boolean {
  */
 export function respondOffered(screen: string): boolean {
   if (!inChildView(screen)) return false
-  const rows = screen.split('\n').map((l) => l.trim()).filter((l) => l !== '')
-  const last = rows.slice(-3).join(' · ')
+  const last = footerRows(screen).join(' · ')
   return /(?:^|·\s)a respond\s·/.test(last)
 }
 
@@ -629,10 +695,9 @@ export function parseApproval(screen: string): ApprovalShown | undefined {
   if (!tool || /^─/.test(tool[1]!)) return undefined
   const details: string[] = []
   const choices: { n: number; label: string; cursor: boolean }[] = []
-  const rows = screen.split('\n').map((l) => l.trim()).filter((l) => l !== '')
   // ★ Numbered rows are the dialog's choices only while it is open (its footer "esc cancel"); in a closed preview they
   //   are the question's own wrapped text ("… 1. canary or 2. all at once?" / codex review)
-  const open = rows.slice(-3).some((l) => /(?:^|·\s)esc cancel$/.test(l))
+  const open = footerRows(screen).some((l) => /(?:^|·\s)esc cancel$/.test(l))
   for (let i = at + 2; i < lines.length && i <= at + 40; i++) {
     const l = lines[i]!.trim()
     if (l === '' || /^─{8,}/.test(l)) break
@@ -675,7 +740,9 @@ export function rowsShowCommand(rows: readonly string[], command: string): boole
 /**
  * ★★ The parent's own command approval open on the parent's view (agy 1.5.16, measured 2026-11-25 with a subagent
  *   running: "Command / Requesting permission for: / <command> / Run this command? / > 1. Yes, run command / … /
- *   4. No, cancel", footer "esc to cancel"), showing this command (compared as `approvalShows`). The child's banner may
+ *   4. No, cancel", footer "esc to cancel"), showing this command (compared as `approvalShows`). ★ With the person's own
+ *   status line that last row is theirs: the dialog's own key row then ("↑/↓ Navigate · tab Amend · ctrl+g edit/expand
+ *   command", 1.6.1 / ESC declined it there too). The child's banner may
  *   be drawn above it. Where `1` approves this very command, and ESC cancels it.
  */
 export function ownApprovalShows(screen: string, command: string): boolean {
@@ -686,9 +753,23 @@ export function ownApprovalShows(screen: string, command: string): boolean {
   const q = rows.findIndex((l, i) => i > at && l === 'Run this command?')
   if (q < 0) return false
   if (!/^(?:>\s)?1\. Yes, run command$/.test(rows[q + 1] ?? '')) return false
-  const last = rows.filter((l) => l !== '').slice(-2)
-  if (!last.some((l) => /^esc to cancel(?:\s|$)/.test(l))) return false
+  const foot = footerRows(screen)
+  // ⚠️ The key row stands in only where nothing says what ESC does (another meaning there ⇒ not read)
+  if (!foot.some((l) => /^esc to cancel(?:\s|$)/.test(l)) && !(foot.some((l) => /^↑\/↓ Navigate · tab Amend(?: · |$)/.test(l)) && !foot.some((l) => /(?:^|· )esc /.test(l)))) return false
   return rowsShowCommand(rows.slice(at + 1, q), command)
+}
+
+/**
+ * ★ The parent's view with its input box at the bottom: no approval of its own is up (its dialog takes the box's place /
+ *   measured 1.5.16, 1.6.1). From 1.5.28 on the status file says "approval" for a hidden worker's too, so a `1` typed on
+ *   its word alone could land in the box.
+ * ⚠️ At the bottom: a past message is drawn as a box too, and the dialog is under it then (choices or its key row below).
+ *   Numbered lines above the box are the conversation's (codex review). Anything else says nothing.
+ */
+export function noOwnApprovalShown(screen: string): boolean {
+  if (inChildView(screen) || viewOwnerOf(screen) !== 'parent') return false
+  const at = inputBoxAt(screen)
+  return at !== undefined && !screen.split('\n').slice(at.end + 1).some((l) => /^\s*(?:>\s+)?\d+\. |↑\/↓ Navigate|^\s*esc to cancel/.test(l))
 }
 
 /** ★ The approval dialog is open with exactly the two measured choices: 1 approves, 2 denies (agy 1.5.16) */

@@ -579,3 +579,44 @@ test('★★ agy grants end when their owner no longer shows the conversation, o
   assert.ok(autoApproveFor(`agy-${A}`))
   assert.ok(autoApproveFor(`agy-${A}`))
 })
+
+// ★★ agy 1.5.28+: the same "approval" flag for its own card and for a subagent's (measured 2026-12-20 on 1.6.1)
+test('★★ whose approval the flag tells of: its own with `tool_use`, a subagent’s while it is idle or working', () => {
+  const at = (version: string | undefined, agent_state: string | undefined, over: Record<string, unknown> = {}) =>
+    parseAgyFile({ nyanPid: 4242, nyanBusyAt: 1, input: input(A, { version, agent_state, tool_confirmation_pending: true, ...over }) }, A)!
+  const waiting = { subagents: [{ name: 'self', role: 'r', status: 'waiting' }] }
+  for (const state of ['idle', 'working', 'error']) {
+    for (const version of ['1.5.28', '1.6.1', '2.0.0']) {
+      const s = at(version, state, waiting)
+      assert.deepEqual([s.confirmationPending, s.childConfirmation, s.subagentsActive], [false, true, true], `${version} ${state}`)
+      assert.deepEqual(s.activeSubagentRoles, ['r'])
+    }
+    // ⚠️ a hidden workflow worker is not in the list (measured: []): it runs all the same, and who is not known
+    const hidden = at('1.6.1', state, { subagents: [] })
+    assert.deepEqual([hidden.confirmationPending, hidden.childConfirmation, hidden.subagentsActive, hidden.activeSubagentRoles], [false, true, true, undefined])
+    // before 1.5.28 (or an unknown version) the flag was its own only
+    for (const version of ['1.5.27', '1.5.16', undefined, 'dev']) {
+      const s = at(version, state)
+      assert.deepEqual([s.confirmationPending, s.childConfirmation], [true, undefined], `${version} ${state}`)
+    }
+  }
+  // its own card (also with a subagent waiting beside it), and a state not known: its own, nothing typed
+  for (const state of ['tool_use', 'reviewing', 'new_state', undefined]) {
+    const s = at('1.6.1', state, waiting)
+    assert.deepEqual([s.confirmationPending, s.childConfirmation], [true, undefined], String(state))
+  }
+  const none = parseAgyFile({ nyanPid: 4242, input: input(A, { version: '1.6.1', agent_state: 'idle' }) }, A)!
+  assert.deepEqual([none.confirmationPending, none.childConfirmation, none.subagentsActive], [false, undefined, false])
+})
+
+test('★ a subagent’s wait too is believed only from the agy that still holds the conversation’s lock', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'nyan-agy-childwait-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dir = join(root, 'state')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'pid-100.json'), JSON.stringify({ nyanPid: 100, nyanBusyAt: 7, input: input(A, { version: '1.6.1', tool_confirmation_pending: true, subagents: [] }) }))
+  const deps = (locks: string[] | undefined) => ({ dir, home: root, isAgy: (p: number) => p === 100, now: Date.now(), locksOf: () => locks })
+  assert.equal((await agyConversations(deps([A]))).get(A)!.file.state.childConfirmation, true)
+  assert.equal((await agyConversations(deps([B]))).has(A), false, 'it moved elsewhere')
+  assert.equal((await agyConversations(deps(undefined))).has(A), true, 'cannot tell: kept')
+})

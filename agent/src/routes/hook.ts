@@ -104,6 +104,8 @@ const PUSH_EVENTS = new Set(['Stop', 'StopFailure', 'Notification'])
 export function shouldPushNotice(event: HookEvent, permissionHookInstalled: boolean): boolean {
   if (!PUSH_EVENTS.has(event.event)) return false
   if (event.event !== 'Notification') return true
+  // ★ It only starts again: the end of the resumed turn rings on its own
+  if (event.notice === 'resumed') return false
   if (event.notice !== 'permission') return true
   return !permissionHookInstalled
 }
@@ -406,6 +408,8 @@ export function toPushPayload(
  * Classify the kind of Notification.
  *   permission … asking for approval (really needs action)
  *   idle       … the idle notification (always fires about 1 minute after the turn ends)
+ *   resumed    … ★ Claude Code goes on by itself after a usage limit (`quota_auto_resume_fired`, 2.1.234+). The turn is
+ *                only starting, so the list still shows the old one: it rang "done" at that moment (2026-11-16). Never rung
  *
  * ✅ Measured 2026-08-11: the payload keys are
  *    session_id / transcript_path / cwd / prompt_id / hook_event_name / message / notification_type
@@ -414,8 +418,10 @@ export function toPushPayload(
  *
  * ⚠️ Only the classification is stored; the notification body is not (§6.2).
  */
-export function classifyNotice(payload: HookPayload): 'permission' | 'idle' {
+export function classifyNotice(payload: HookPayload): 'permission' | 'idle' | 'resumed' {
   const type = typeof payload['notification_type'] === 'string' ? payload['notification_type'] : ''
+  // ⚠️ Exactly this type (`quota_auto_resume_stale` / `_disabled` mean it does NOT go on: those stay with the state)
+  if (type === 'quota_auto_resume_fired') return 'resumed'
   const msg = typeof payload['message'] === 'string' ? payload['message'] : ''
 
   // ⚠️ If either one says "approval", treat it as an approval.

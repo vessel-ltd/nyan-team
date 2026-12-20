@@ -84,6 +84,11 @@ interface Sent {
   card?: string
   /** For "done": the answer's step (`TurnEnd.answeredStep` / rule 4) */
   answer?: number
+  /**
+   * ★ The answer "done" was last told for (or that was there at the start), kept behind a later "needs you": a hidden workflow worker's approval (agy
+   *   1.5.28+) comes and goes on the row of a turn that ended, and each end of it rang "done" again (agy review)
+   */
+  done?: { turn: number | undefined; answer: number }
 }
 
 const ACTIVE = new Set(['working', 'waiting'])
@@ -317,6 +322,8 @@ export class AgyNotifier {
     this.#lastAt = snap.at
     // Rule 3: the baseline tells only the cards waiting now
     const baseline = before === undefined
+    // (an answer already there at the start is not told later either, after a wait that came and went / codex review)
+    if (baseline) for (const [id, n] of now) if (n.status === 'done' && n.answer !== undefined) this.#sent.set(id, { turn: n.turn, label: '', done: { turn: n.turn, answer: n.answer } })
     const prior = before ?? new Map<string, { status: string; turn: number | undefined; card?: string; idleAnswer?: number; answer?: number }>()
     const nowMs = (this.#deps.now ?? Date.now)()
     // a push owed for a state or turn that is over is dropped (codex review: an old turn's "done" was retried after the
@@ -536,7 +543,8 @@ export class AgyNotifier {
       const answer = to === 'done' && end.answered ? end.answeredStep : undefined
       const sameAnswer = prev?.answer === undefined || answer === undefined || prev.answer === answer
       const same = to === 'waiting' && card !== undefined ? prev?.card === card : prev?.turn === turn && prev?.card === card && sameAnswer
-      if (again === undefined && prev && prev.label === label && same) {
+      const toldDone = to === 'done' && answer !== undefined && prev?.done?.answer === answer && prev.done.turn === turn
+      if (again === undefined && prev && ((prev.label === label && same) || toldDone)) {
         this.#owed.delete(row.sessionId)
         continue
       }
@@ -575,8 +583,9 @@ export class AgyNotifier {
         if (this.#owed.get(row.sessionId) === owedAtStart) this.#owed.delete(row.sessionId)
         // ⚠️ Only the ring asked for before this send started is done (an `owe` made meanwhile stays)
         if (again !== undefined && this.#ringAgain.get(row.sessionId) === again) this.#ringAgain.delete(row.sessionId)
+        const done = to === 'done' ? (answer !== undefined ? { turn, answer } : undefined) : this.#sent.get(row.sessionId)?.done
         this.#sent.delete(row.sessionId)
-        this.#sent.set(row.sessionId, { turn, label, ...(card ? { card } : {}), ...(answer !== undefined ? { answer } : {}) })
+        this.#sent.set(row.sessionId, { turn, label, ...(card ? { card } : {}), ...(answer !== undefined ? { answer } : {}), ...(done ? { done } : {}) })
         if (this.#sent.size > MAX_REMEMBERED) this.#sent.delete(this.#sent.keys().next().value as string)
       } else {
         this.#owed.set(row.sessionId, { status: to, turn, ...(card !== undefined ? { card } : {}), ...(answer !== undefined ? { answer } : {}), label, nextAt: nowMs + RETRY_MS })

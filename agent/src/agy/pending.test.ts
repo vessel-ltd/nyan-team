@@ -190,3 +190,25 @@ test('★ background tasks as of the answer: one that ended after the answer was
   assert.deepEqual(backgroundAtAnswer(recs, undefined), [], 'no step: as of now')
   assert.deepEqual(backgroundTasksRunning(recs), [])
 })
+
+test('★★ a stopped or failed response is not an answer, whatever text it holds (agy 1.5.22+: CANCELED, measured 1.6.1)', () => {
+  const of = (status: string, over: Record<string, unknown> = {}) => ({ ...plan(1, undefined, 'The text so far'), status, ...over })
+  assert.equal(turnEnd([user(0), of('DONE')]).answered, true)
+  // ESC while writing: the text so far is kept; ESC while thinking: an empty one
+  for (const r of [of('CANCELED'), of('CANCELED', { content: '' }), of('CANCELED', { content: undefined })]) {
+    const e = turnEnd([user(0), r])
+    assert.equal(e.answered, false)
+    assert.equal(e.canceled, true)
+    assert.equal(e.answeredAt, undefined)
+    assert.equal(e.answeredStep, undefined)
+  }
+  // a system record after it changes nothing; a later prompt answered is an answer
+  assert.equal(turnEnd([user(0), of('CANCELED'), sys(2)]).answered, false)
+  assert.equal(turnEnd([user(0), of('CANCELED'), user(2), plan(3, undefined, 'b')]).answered, true)
+  assert.equal(turnEnd([user(0), of('CANCELED'), user(2), plan(3, undefined, 'b')]).canceled, undefined)
+  // a failed one, before its ERROR_MESSAGE is written
+  assert.equal(turnEnd([user(0), of('ERROR', { content: '' })]).answered, false)
+  // a call in a stopped or failed response waits for nobody: no card
+  for (const status of ['CANCELED', 'ERROR']) assert.equal(turnEnd([user(0), { ...plan(1, [cmd('ls')]), status }]).pending, undefined, status)
+  assert.ok(turnEnd([user(0), { ...plan(1, [cmd('ls')]), status: 'DONE' }]).pending)
+})

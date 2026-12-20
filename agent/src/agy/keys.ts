@@ -52,7 +52,7 @@ import {
 } from '../claude/keys.ts'
 import { callBeforeState, readTailRecords, turnEnd, type PendingCall } from './pending.ts'
 import { parseAgyQuestion, questionTextsOf, type AgyAnswerPlan, type AgyQuestion, type AgyStep } from './questions.ts'
-import { surveyShown, approvalChoicesShown, approvalShows, ownApprovalShows, childViewOf, dialogFits, inChildView, inputBoxOf, inputRowOf, listAgy, listFocused, noteUnlisted, parseApproval, previewAsks, parseBanner, parseSubagentList, respondOffered, slashPicked, viewOwnerOf, parseDialog, readAgyScreen, sameQuestionText, showsQuestion, type FooterHint, type ScreenDialog } from './screen.ts'
+import { surveyShown, approvalChoicesShown, approvalShows, ownApprovalShows, noOwnApprovalShown, childViewOf, dialogFits, inChildView, inputBoxOf, inputRowOf, listAgy, listFocused, noteUnlisted, parseApproval, previewAsks, parseBanner, parseSubagentList, respondOffered, slashPicked, viewOwnerOf, parseDialog, readAgyScreen, sameQuestionText, showsQuestion, type FooterHint, type ScreenDialog } from './screen.ts'
 import {
   AGY_PREFIX,
   AGY_QUESTION_TOOL,
@@ -63,6 +63,7 @@ import {
   agyQuestionInTranscript,
   agyLocksOf,
   agyLocksOfAsync,
+  flagsChildren,
   agyPaneOf,
   agyShared,
   readAgyPidFile,
@@ -1259,6 +1260,11 @@ export async function answerAgyCard(
       if (res.ok) return { ok: true }
       return { ok: false, reason: res.reason === 'pending-approval' ? 'changed' : 'unreachable' }
     }
+    // ★ agy 1.5.28+: its "approval" can be a worker's the status file does not list — the input box on the screen then
+    if (pane.screen && flagsChildren(first?.state.version)) {
+      const shown = await (deps.readScreen ?? ((p: string) => readAgyScreen(p)))(pane.socketPath)
+      if (shown !== undefined && noOwnApprovalShown(shown)) return { ok: false, reason: 'changed' }
+    }
     const res = await writeControl(pane.socketPath, AGY_CARD_KEYS[behavior], {
       // ⚠️ The slow lock probes are done above (`checks`). `stillWanted` first — a team's guard probes processes (`ps` on
       //    a Mac) — and the card itself last, right before the byte (codex review: a card answered on the PC during
@@ -1777,10 +1783,12 @@ async function openChildFromList(
       await nav(SCREEN_KEYS.down, (s) => listAt(s)?.[i - 1]?.focused === true)
       await until((s) => (listAt(s)?.[i]?.focused ? true : undefined))
     }
+    // ★ A background command's or a workflow's row (agy 1.6.1): passed over, never opened
+    if (rows[i]!.other) continue
     await nav(SCREEN_KEYS.enter, (s) => {
       const now = listAt(s)
       if (now !== undefined && now.map((r) => r.name).join('\n') !== startRows) moved = true
-      return now?.[i]?.focused === true
+      return now?.[i]?.focused === true && now[i]!.other === undefined
     })
     const opened = await until((s) => (inChildView(s) && typeof viewOwnerOf(s) === 'object' ? s : undefined))
     seen.add(childViewOf(opened) ?? '')
@@ -1801,7 +1809,7 @@ async function openChildFromList(
   // ★ Every row opened and this one is not there (a killed one's leftover): its card is not raised again while that call
   //   stays (codex review: it came back after every failed answer)
   const endRows = (listAt(await screen()) ?? []).map((r) => r.name).join('\n')
-  if (!moved && endRows === startRows && seen.size === rows.length && !seen.has('')) missing()
+  if (!moved && endRows === startRows && seen.size === rows.filter((r) => !r.other).length && !seen.has('')) missing()
   throw new Stop('changed')
 }
 

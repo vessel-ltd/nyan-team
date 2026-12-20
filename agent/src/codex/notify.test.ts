@@ -136,6 +136,7 @@ test('which errors are a limit: the plan and spend limits only; throttles, budge
     ['apiKeySpendLimitExceeded', 'rate-limited'],
     ['projectSpendLimitExceeded', 'rate-limited'],
     ['organizationSpendLimitExceeded', 'rate-limited'],
+    ['gatewaySpendLimitExceeded', 'rate-limited'],
     ['rateLimitExceeded', 'error'],
     ['sessionBudgetExceeded', 'error'],
     ['unauthorized', 'error'],

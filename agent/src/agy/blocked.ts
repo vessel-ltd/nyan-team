@@ -6,6 +6,8 @@
 // ⇒ Each look reads the screen of every agy whose children run (through its relay), and notes whether its list shows a
 //   child blocked on anything but a question (questions have their own cards / `cards.ts`). The rows then read
 //   "needs you" (`agyQuestionWaitAt` → `agyBlockedAt`), which rings and tells a team's leader (`teamHooks.ts`).
+// ★ agy 1.5.28+ also says so in its status file (`childConfirmation`), without how many or which: at least one waits even
+//   when its list cannot be read (no relay, the PC on another view, a hidden workflow worker), and none once it clears.
 // ⚠️ Only the parent's view shows the list: on a child's view, a dialog, a menu, or an unreadable screen the last
 //    reading stays (the person at the PC is looking at it then). The children's end forgets it.
 // ★ Counted, not named (a name is cut short at another width): one more blocked is a new wait, rung and told to a
@@ -14,7 +16,7 @@
 
 import { aliveProcStartSync } from '../claude/sessionIndex.ts'
 import { inChildView, listAgy, parseDialog, readAgyScreen, readSubagentEntries, viewOwnerOf } from './screen.ts'
-import { agyBlockedWaits, agyLocksOf, agyPaneOf, agyPidFiles, defaultAgyDeps, forgetAgyBlockedExcept, noteAgyBlocked, readAgyPidFile, withLocksProbed, type AgyDeps } from './sessions.ts'
+import { agyBlockedWaits, flagsChildren, agyLocksOf, agyPaneOf, agyPidFiles, defaultAgyDeps, forgetAgyBlockedExcept, noteAgyBlocked, readAgyPidFile, withLocksProbed, type AgyDeps } from './sessions.ts'
 
 /** The list's word for a question (`ask_question`): not an approval */
 const QUESTION = 'AskQuestion'
@@ -54,15 +56,32 @@ export async function scanAgyBlocked(
       // (kept while its children run, read or not)
       keep.add(conv)
       if (locks === undefined || !listAgy(f.state.version)) continue
+      const known = agyBlockedWaits(f.state).length
+      // ★ No list to read now: what the status file says (1.5.28+: one at least, or none), else the last reading stays
+      const unread = (): void => {
+        const waits = f.state.childConfirmation === true
+        // ⚠️ With its own card up the flag says nothing of the children
+        if (!waits && (!flagsChildren(f.state.version) || f.state.confirmationPending)) return
+        if (noteAgyBlocked(conv, pid, waits ? Math.max(known, 1) : 0, Date.now(), false)) changed = true
+      }
       const pane = await agyPaneOf(pid, deps.aliveProcStart ?? aliveProcStartSync)
-      if (typeof pane === 'string' || !pane.screen || f.mtimeMs < pane.startedAt) continue
+      if (typeof pane === 'string' || !pane.screen || f.mtimeMs < pane.startedAt) {
+        unread()
+        continue
+      }
       const screen = await readScreen(pane.socketPath)
-      if (screen === undefined || inChildView(screen) || viewOwnerOf(screen) !== 'parent' || parseDialog(screen) !== undefined) continue
+      if (screen === undefined || inChildView(screen) || viewOwnerOf(screen) !== 'parent' || parseDialog(screen) !== undefined) {
+        unread()
+        continue
+      }
       // ★ Wrapped rows joined (codex review: one long sibling row kept a wait up, or hid a new one). ⚠️ No list where it
       //   belongs (a menu, a dialog, the parent's own card in its place) keeps the last reading (agy · codex review: a
       //   hidden list read as "none" rang the same wait again when it came back)
       const rows = readSubagentEntries(screen)
-      if (rows === undefined) continue
+      if (rows === undefined) {
+        unread()
+        continue
+      }
       const seen = approvalWaits(rows).length
       const cut = rows.filter((r) => r.cut).length
       // ⚠️ A row cut short (a narrow terminal) may be waiting or not: between what the whole rows show and that plus the
@@ -70,8 +89,11 @@ export async function scanAgyBlocked(
       //    a count kept above what could still wait hid the next ones)
       //    ✅ Accepted: a wait ended while a cut sibling runs on stays "needs you" until that row is read whole; and while
       //       a row is cut, a new wait that keeps the count is not rung again (the row already says "needs you")
-      const known = agyBlockedWaits(f.state).length
-      const count = Math.max(seen, Math.min(known, seen + cut))
+      //    ★ And one at least while the status file says so (the list drawn a moment before it / a row not known)
+      //    ★ None of the cut ones when it says nobody waits (1.5.28+: the old wait kept its name, and the next one was
+      //      never told / codex review)
+      const nobody = flagsChildren(f.state.version) && !f.state.childConfirmation && !f.state.confirmationPending
+      const count = Math.max(seen, nobody ? 0 : Math.min(known, seen + cut), f.state.childConfirmation ? 1 : 0)
       if (noteAgyBlocked(conv, pid, count, Date.now())) changed = true
     }
     if (forgetAgyBlockedExcept(keep)) changed = true

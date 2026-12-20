@@ -1808,8 +1808,9 @@ function pcWaitIds(m: TeamMember, deps: AgyNetDeps): string[] | undefined {
     // ★ Its own approval by the call (a terminal resize rewrites the state file, not the call / codex review)
     const end = turnEnd(deps.tail(transcriptPathOf(conv, defaultAgyDeps().home)))
     const p = end.pending
-    // ⚠️ The transcript says the turn ended answered: a stale "approval" flag in the state file, not a wait (codex review)
-    if (p === undefined && end.answered) {
+    // ⚠️ The transcript says the turn ended answered, or was stopped: a stale "approval" flag in the state file, not a wait
+    //    (codex review)
+    if (p === undefined && (end.answered || end.canceled)) {
       // (that approval is over: a next one is new / codex review)
       forgetTold(m, 'a@unread')
       lastApproval.delete(m)

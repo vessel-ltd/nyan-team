@@ -67,7 +67,14 @@ export interface AgyState {
   cwd: string
   title?: string
   agentState?: string
+  /** ★ This agy's OWN approval is up (never a subagent's: `childConfirmation`) */
   confirmationPending: boolean
+  /**
+   * ★★ A subagent or a hidden workflow worker waits on an approval (agy 1.5.28+ raises the same
+   *   `tool_confirmation_pending` for it / `ownOrChild`). The parent itself is free: it takes a send or a stop as it does
+   *   while its subagents run (the keys check the screen first).
+   */
+  childConfirmation?: true
   /**
    * ★ A child agent (subagent) has not finished (docs/AGY.md §11): its questions go straight to the person, and a
    *   question opened on the PC (ctrl+k) takes typed text and ESC. The phone neither types nor stops meanwhile.
@@ -88,6 +95,29 @@ export interface AgyState {
   version?: string
   plan?: string
   quota: { bucket: string; remainingFraction: number; resetsAt: string }[]
+}
+
+/**
+ * ★★ Whose approval `tool_confirmation_pending` tells of. Before 1.5.28 only the conversation's own; from 1.5.28 on it is
+ *   also true while any subagent, swarm worker or workflow worker waits ("now `true` when any chi…" / its changelog), and
+ *   read as the parent's own it refused every send, stop and clear from the phone, raised no card, and rang "needs you"
+ *   again at each status write (measured 2026-12-20 on 1.6.1: 15 times in 50 s).
+ * ★ Told apart by `agent_state`: its own card always comes with `tool_use` (every one measured, 1.5.12–1.6.1 / docs/AGY.md
+ *   §21); with the parent `idle` or `working` (running a command of its own) it is a child's. ⚠️ Not by `subagents[]`: a
+ *   hidden workflow worker is not listed there (measured: `[]`).
+ * ⚠️ Anything else (an unknown state, an unknown or older version) ⇒ its own, as before (fail-closed: nothing is typed).
+ */
+function ownOrChild(flag: boolean, agentState: string | undefined, version: string | undefined): 'own' | 'child' | undefined {
+  if (!flag) return undefined
+  return flagsChildren(version) && (agentState === 'idle' || agentState === 'working' || agentState === 'error') ? 'child' : 'own'
+}
+
+/** ★ agy 1.5.28 or later: `tool_confirmation_pending` also tells of its subagents' approvals. Unknown version ⇒ false */
+export function flagsChildren(version: string | undefined): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')
+  if (!m) return false
+  const [a, b, c] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  return a > 1 || (a === 1 && (b > 5 || (b === 5 && c >= 28)))
 }
 
 /** ★ One file → its state, or undefined when it is not one of ours (wrong shape, id not matching the name) */
@@ -115,6 +145,8 @@ export function parseAgyFile(raw: unknown, fileId: string): AgyState | undefined
       quota.push({ bucket, remainingFraction: frac, resetsAt: new Date(Date.parse(reset)).toISOString() })
     }
   }
+  const waits = ownOrChild(i.tool_confirmation_pending === true, str(i.agent_state), str(i.version))
+  const child = waits === 'child'
   return {
     conversationId: cid.toLowerCase(),
     pid,
@@ -122,10 +154,13 @@ export function parseAgyFile(raw: unknown, fileId: string): AgyState | undefined
     cwd,
     ...(str(i.conversation_title) ? { title: firstLine(str(i.conversation_title)!) } : {}),
     ...(str(i.agent_state) ? { agentState: str(i.agent_state) } : {}),
-    confirmationPending: i.tool_confirmation_pending === true,
-    subagentsActive: subagentsActive(i.subagents),
+    confirmationPending: waits === 'own',
+    ...(child ? { childConfirmation: true as const } : {}),
+    // ★ A worker that waits still runs, listed or not (a workflow's worker is not)
+    subagentsActive: child || subagentsActive(i.subagents),
     hadSubagents: Array.isArray(i.subagents) && i.subagents.length > 0,
-    ...activeRoles(i.subagents),
+    // (one that waits but is not listed: the children running are not known)
+    ...(child && !subagentsActive(i.subagents) ? {} : activeRoles(i.subagents)),
     ...(model && str(model.display_name) ? { model: str(model.display_name) } : {}),
     ...(model && str(model.effort) ? { effort: str(model.effort) } : {}),
     ...(used !== undefined && used >= 0 ? { contextPercent: Math.round(used) } : {}),
@@ -166,7 +201,7 @@ function activeRoles(v: unknown): { activeSubagentRoles?: string[] } {
 export const AGY_QUESTION_TOOL = 'ask_question'
 
 /** The last answer per transcript, kept while the file does not change (a question writes nothing while it is up) */
-const askCache = new Map<string, { size: number; mtimeMs: number; pending: PendingCall | undefined; answered: boolean; answeredAt?: number; answerLast?: true; messageAfter?: true; heard?: readonly string[]; turnChildren?: { launches: number; ids: readonly string[] }; launched?: true; partial?: true; errored?: true; limitError?: true }>()
+const askCache = new Map<string, { size: number; mtimeMs: number; pending: PendingCall | undefined; answered: boolean; answeredAt?: number; answerLast?: true; messageAfter?: true; heard?: readonly string[]; turnChildren?: { launches: number; ids: readonly string[] }; launched?: true; partial?: true; errored?: true; canceled?: true; limitError?: true }>()
 /** ★ Large enough for every child of a long conversation (codex review: 64 thrashed and re-read them on every look) */
 const ASK_CACHE_MAX = 4096
 
@@ -219,11 +254,11 @@ export function agyQuestionInTranscript(transcript: string, tail: (path: string)
 }
 
 /** The pending question; null = none; undefined = the transcript could not be read */
-/** A run that is over: nothing pending, and its last record is the model's answer or an error */
+/** A run that is over: nothing pending, and its last record is the model's answer, a stopped one, or an error */
 function over(transcript: string, tail: (path: string) => Record<string, unknown>[]): boolean {
   if (pendingOf(transcript, tail) !== null) return false
   const hit = askCache.get(transcript)
-  return hit !== undefined && (hit.answered || hit.errored === true)
+  return hit !== undefined && (hit.answered || hit.errored === true || hit.canceled === true)
 }
 
 /** ★ The transcript's pending call of any tool (a child's next question or approval); null = none; undefined = unreadable */
@@ -326,6 +361,7 @@ function pendingOf(transcript: string, tail: (path: string) => Record<string, un
       ...(lastOwn?.['type'] === 'ERROR_MESSAGE' && (isAgyLimitText(lastOwn['error']) || isAgyLimitText(lastOwn['content'])) ? { limitError: true as const } : {}),
       pending,
       answered: end.answered,
+      ...(end.canceled ? { canceled: true as const } : {}),
       ...(end.answeredAt !== undefined ? { answeredAt: end.answeredAt } : {}),
       ...(answerLast ? { answerLast: true as const } : {}),
       ...(messageAfter ? { messageAfter: true as const } : {}),
@@ -387,8 +423,8 @@ export function agyLimited(
  * - ★ `idle` with `limited` (a turn that ended in an error at a plan limit) ⇒ `rate-limited`
  * - `idle` after a turn this conversation was seen working in ⇒ `done`; before any ⇒ `idle`
  * - `initializing` / `authenticating` / unknown ⇒ `idle`
- * ⚠️ A turn stopped with ESC or a declined card also ends `idle` after working, so it reads `done` (agy sends no
- *    signal that tells them apart: no Stop hook for either / measured 2026-11-19).
+ * ⚠️ A turn stopped with ESC or a declined card also ends `idle` after working, so the row reads `done`: the status line
+ *    does not tell them apart. The transcript does (`TurnEnd.answered`), and the notifier and the teams go by that.
  */
 export function agyStatus(
   s: Pick<AgyState, 'agentState' | 'confirmationPending' | 'busyAt' | 'subagentsActive'>,
@@ -1067,7 +1103,7 @@ export async function agyConversations(deps: AgyDeps): Promise<Map<string, AgyCo
       //    elsewhere, would keep an old card listed / codex review). Locks are read for waiting states only.
       //    ⚠️ Only a probe that shows it is NOT held hides it: "cannot tell" (a slow `lsof`) keeps it listed (hiding it
       //    made the phone close a live "needs you" / codex review). Acting on it still needs the lock (`findAgyTarget`).
-      const locks = present[0]!.state.confirmationPending ? locksOf(present[0]!.state.pid) : undefined
+      const locks = present[0]!.state.confirmationPending || present[0]!.state.childConfirmation ? locksOf(present[0]!.state.pid) : undefined
       if (locks !== undefined && !locks.includes(conv)) continue
       out.set(conv, { ...pick(present[0]!), contested: false })
       continue
@@ -1540,8 +1576,8 @@ export function agyBlockedAt(s: Pick<AgyState, 'conversationId' | 'pid' | 'subag
  *   ✅ Accepted: one approved at the PC and another blocked within one look (5 s) is not rung (the person is at the PC).
  * Returns whether it changed.
  */
-export function noteAgyBlocked(conversationId: string, pid: number, count: number, now: number): boolean {
-  blockedReadAt.set(conversationId, now)
+export function noteAgyBlocked(conversationId: string, pid: number, count: number, now: number, /** the list itself was read */ read = true): boolean {
+  if (read) blockedReadAt.set(conversationId, now)
   const b = blockedKids.get(conversationId)
   if (count <= 0) return blockedKids.delete(conversationId)
   const had = b !== undefined && b.pid === pid ? [...b.kids].sort((x, y) => x.since - y.since || x.id - y.id) : []

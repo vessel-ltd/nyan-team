@@ -7,7 +7,8 @@ import { AGY_CHILD_APPROVAL, waitingReason } from '../../../shared/types.ts'
 import { localizeNotificationBody } from '../../../shared/i18n.ts'
 import { approvalWaits, scanAgyBlocked } from './blocked.ts'
 import { readSubagentEntries } from './screen.ts'
-import { agyBlockedAt, agyBlockedWaits, agyOwnRows, agyQuestionWaitAt, noteAgyBlocked, readAgyPidFile, resetAgyBlockedForTest, type AgyDeps } from './sessions.ts'
+import { v161 } from './screens161.testdata.ts'
+import { agyBlockedAt, agyBlockedWaits, agyBlockedReadAt, agyOwnRows, agyQuestionWaitAt, noteAgyBlocked, readAgyPidFile, resetAgyBlockedForTest, type AgyDeps } from './sessions.ts'
 
 const A = '062a8f25-9451-42f3-ae93-34a208e99365'
 const PID = 4242
@@ -245,4 +246,108 @@ test('★ a cut row never clears a wait, and the rows read whole still add one (
   assert.equal(await scan(r), true)
   assert.equal(agyBlockedWaits(state(r)).length, 1)
   // ✅ accepted: while a row is cut, one wait seen may be the cut one's or a new one's — the count stays (still "needs you")
+})
+
+// ★★ agy 1.5.28+: the status file says a subagent waits (measured 2026-12-20 on 1.6.1)
+const waits = { version: '1.6.1', tool_confirmation_pending: true, subagents: [{ status: 'waiting', role: 'x' }] }
+const lastName = (r: Rig): string | undefined => agyOwnRows('pc-a', r.deps)[0]?.lastActivity
+
+test('★★ 1.6.1: one wait is one name, however often the status file is written (it rang 15 times in 50 s)', async (t) => {
+  for (const shown of [v161.twoWaiting, undefined]) {
+    const r = rig(t)
+    r.setState(waits)
+    r.screen.now = shown
+    await scan(r)
+    const name = lastName(r)
+    assert.equal(agyOwnRows('pc-a', r.deps)[0]!.status, 'waiting')
+    assert.equal(agyOwnRows('pc-a', r.deps)[0]!.waitingFor, AGY_CHILD_APPROVAL)
+    for (let i = 1; i <= 3; i++) {
+      r.setState({ ...waits, agent_state: i % 2 ? 'working' : 'idle' })
+      utimesSync(join(r.deps.dir, `pid-${PID}.json`), BASE + i, BASE + i)
+      assert.equal(await scan(r), false)
+      assert.equal(lastName(r), name)
+    }
+  }
+})
+
+test('★★ 1.6.1: a subagent’s wait is told also when its list cannot be read (no relay screen, another view, a hidden worker)', async (t) => {
+  // a hidden workflow worker, listed only on the screen
+  const r = rig(t)
+  r.setState({ ...waits, subagents: [] })
+  r.screen.now = v161.workflowWorker
+  assert.equal(await scan(r), true)
+  assert.equal(agyBlockedWaits(state(r)).length, 1)
+  for (const [screen, shows] of [[undefined, true], [v161.child, true], [PARENT_LIST, false]] as const) {
+    const q = rig(t, { screen: shows })
+    q.setState(waits)
+    q.screen.now = screen
+    assert.equal(await scan(q), true)
+    assert.equal(agyBlockedWaits(state(q)).length, 1)
+    assert.equal(agyBlockedReadAt(A), undefined, 'the list itself was not read')
+    // the flag off: over, though the list still cannot be read
+    q.setState({ ...waits, tool_confirmation_pending: false, subagents: [{ status: 'running', role: 'x' }] })
+    assert.equal(await scan(q), true)
+    assert.equal(agyBlockedAt(state(q)), undefined)
+  }
+  // ⚠️ its own card up meanwhile: the flag says nothing of the subagents, the reading stays
+  const own = rig(t)
+  own.setState(waits)
+  await scan(own)
+  const n = agyBlockedWaits(state(own)).length
+  assert.equal(n, 2)
+  own.setState({ ...waits, agent_state: 'tool_use' })
+  own.screen.now = v161.ownWithChild
+  assert.equal(await scan(own), false)
+  assert.equal(agyBlockedWaits(state(own)).length, n)
+  // ⚠️ before 1.5.28 the flag says nothing of them either: an unread list keeps the last reading
+  const old = rig(t)
+  await scan(old)
+  assert.equal(agyBlockedWaits(state(old)).length, 2)
+  old.screen.now = undefined
+  assert.equal(await scan(old), false)
+  assert.equal(agyBlockedWaits(state(old)).length, 2)
+})
+
+test('★★ 1.6.1: how many wait: an unread list keeps the number known; a list that shows none yet counts one while the flag is up', async (t) => {
+  const r = rig(t)
+  r.setState(waits)
+  r.screen.now = v161.twoWaiting
+  await scan(r)
+  assert.equal(agyBlockedWaits(state(r)).length, 2)
+  r.screen.now = v161.child
+  assert.equal(await scan(r), false)
+  assert.equal(agyBlockedWaits(state(r)).length, 2)
+  // the list drawn a moment before the wait
+  const q = rig(t)
+  q.setState(waits)
+  q.screen.now = v161.twoWaiting.replaceAll('Blocked · Bash', 'Thinking')
+  assert.deepEqual(readSubagentEntries(q.screen.now)?.map((e) => e.blockedOn), [undefined, undefined])
+  assert.equal(await scan(q), true)
+  assert.equal(agyBlockedWaits(state(q)).length, 1)
+  // the same list without the flag: none
+  q.setState({ ...waits, tool_confirmation_pending: false })
+  assert.equal(await scan(q), true)
+  assert.equal(agyBlockedAt(state(q)), undefined)
+})
+
+test('★★ 1.6.1: a cut row keeps no wait once the status file says nobody waits: the next one is new (codex review)', async (t) => {
+  const r = rig(t)
+  r.setState(waits)
+  r.screen.now = v161.twoWaiting.replace(/\n {2}● Agent\(self: File Creator Q2[^\n]*/, '')
+  await scan(r)
+  const first = agyBlockedWaits(state(r)).map((k) => k.id)
+  assert.equal(first.length, 1)
+  // the terminal got narrow (the row cut), then it was approved on the PC; the subagent runs on
+  r.screen.now = r.screen.now.replace(/Blocked · Bash · \d+s/, 'Blo…')
+  assert.equal(readSubagentEntries(r.screen.now)?.[0]?.cut, true)
+  assert.equal(await scan(r), false, 'the flag is up: kept')
+  // (its own card up meanwhile: the flag says nothing of the subagents)
+  r.setState({ ...waits, agent_state: 'tool_use' })
+  assert.equal(await scan(r), false)
+  r.setState({ ...waits, tool_confirmation_pending: false })
+  assert.equal(await scan(r), true)
+  assert.equal(agyBlockedAt(state(r)), undefined)
+  r.setState(waits)
+  assert.equal(await scan(r), true)
+  assert.notDeepEqual(agyBlockedWaits(state(r)).map((k) => k.id), first)
 })

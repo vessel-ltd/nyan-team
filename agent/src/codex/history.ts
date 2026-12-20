@@ -79,7 +79,7 @@ export interface CodexTurn {
 const TURN_STATUSES = new Set<string>(['completed', 'interrupted', 'failed', 'inProgress'])
 
 /**
- * ★ The `codexErrorInfo` values (app-server schema, codex 0.172.0) that mean "this login cannot work until its limit
+ * ★ The `codexErrorInfo` values (app-server schema, codex 0.179.0) that mean "this login cannot work until its limit
  *   resets or money is added" — the Codex side of the list's "rate-limited" (2026-11-26).
  * ⚠️ Not `rateLimitExceeded` (a short throttle the CLI retries; the same call as Claude's "request rejected (429)"),
  *    not `sessionBudgetExceeded` (a budget of that one session, not of the login), not overload or capacity errors.
@@ -90,6 +90,8 @@ export const CODEX_LIMIT_ERRORS: ReadonlySet<string> = new Set([
   'apiKeySpendLimitExceeded',
   'projectSpendLimitExceeded',
   'organizationSpendLimitExceeded',
+  // (0.178.0+)
+  'gatewaySpendLimitExceeded',
 ])
 
 export function isCodexLimitError(info: unknown): boolean {

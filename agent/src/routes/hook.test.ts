@@ -639,3 +639,9 @@ test('★★ if Stop has no prompt_id, behave as before (no regression)', () => 
   rememberLabel(ev, '完了')
   assert.equal(shouldSendLabel(ev, '完了'), false, '⚠️ no longer collapsing (the duplicate comes back)')
 })
+
+test('★★ a usage limit that reset (`quota_auto_resume_fired`) is a start: never rung; the other two stay with the state', () => {
+  assert.equal(classifyNotice({ notification_type: 'quota_auto_resume_fired', message: 'Usage limit reset · Continuing automatically' }), 'resumed')
+  for (const type of ['quota_auto_resume_stale', 'quota_auto_resume_disabled']) assert.equal(classifyNotice({ notification_type: type }), 'idle', type)
+  for (const installed of [true, false]) assert.equal(shouldPushNotice({ ...notice('idle'), notice: 'resumed' }, installed), false)
+})

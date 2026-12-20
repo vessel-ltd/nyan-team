@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { AGY_CARD_KEYS, AGY_CLEAR_KEYS, clearAgy, compactAgy, agyTyped, answerAgyCard, answerAgyChildApproval, answerAgyQuestion, type AgyChildApprovalMark, type AgyQuestionMark, findAgyTarget, looksLikeAgyShortcut, readNow, sendGate, sendToAgy, stopAgy, stopGate, type AgyKeysDeps } from './keys.ts'
+import { v161 } from './screens161.testdata.ts'
 import { agyCardAt, agyChildrenSettledFor, agyChildrenSettledSeen, agyOwnRowOf, resetAgyCardNamesForTest, agyOwnRows, agyRows, transcriptPathOf } from './sessions.ts'
 import { readTailRecords } from './pending.ts'
 import { parseAgyQuestion } from './questions.ts'
@@ -3357,8 +3358,10 @@ class FakeApprovals {
   onDecide?: () => void
   /** run when a subagent's view is opened from the list */
   onOpen?: (id: string) => void
-  readonly list: { id: string; name: string; command?: string }[]
-  constructor(list: { id: string; name: string; command?: string }[]) {
+  /** the status line under a view's footer (the person's own can be several rows) */
+  status = ['                                Gemini 4 Neon · high · 2 subagent(s)']
+  readonly list: { id: string; name: string; command?: string; task?: true }[]
+  constructor(list: { id: string; name: string; command?: string; task?: true }[]) {
     this.list = list
   }
   press(bytes: string): void {
@@ -3391,7 +3394,7 @@ class FakeApprovals {
     const rule = '─'.repeat(60)
     if (this.view === 'parent') {
       const lines = [rule, '>', rule]
-      this.list.forEach((r, i) => lines.push(`${this.focus === i ? '> ' : '  '}● Agent(self: ${r.name}) · Gemini 4 Neon  ${r.command !== undefined ? 'Blocked · Bash' : 'Thinking'} · 9s`))
+      this.list.forEach((r, i) => lines.push(`${this.focus === i ? '> ' : '  '}${r.task ? `● [12:49:15] ${r.name} running` : `● Agent(self: ${r.name}) · Gemini 4 Neon  ${r.command !== undefined ? 'Blocked · Bash' : 'Thinking'} · 9s`}`))
       lines.push(rule, '? for shortcuts                                accept-edits · Gemini 4 Neon · high')
       return lines.join('\n')
     }
@@ -3404,13 +3407,13 @@ class FakeApprovals {
     }
     lines.push(
       this.open ? '  ↑/↓ navigate · / select · enter confirm · esc cancel' : `  ↑/↓ scroll · pgup/pgdown page · ctrl+end bottom · ctrl+home top · ctrl+o expand${row.command !== undefined ? ' · a respond' : ''} · shift+k kill · esc back`,
-      '                                Gemini 4 Neon · high · 2 subagent(s)',
+      ...this.status,
     )
     return lines.join('\n')
   }
 }
 
-async function approvalLab(t: { after(fn: () => void): void }, list: { id: string; name: string; command?: string }[]) {
+async function approvalLab(t: { after(fn: () => void): void }, list: { id: string; name: string; command?: string; task?: true }[]) {
   const l = await lab(t)
   const { askedAt } = withChildren(l, [
     { id: K1, prompt: 'run', asking: false, command: true },
@@ -3656,4 +3659,111 @@ test('★★ a parent\'s own card with a child running (1.5.16): typed only once
     await settle()
     assert.equal(l.got.join(''), want)
   }
+})
+
+// ★★ agy 1.5.28+: a subagent waits on an approval (the same flag as its own card / measured 1.6.1)
+test('★★ 1.6.1: while a subagent waits on an approval, the parent takes a send, a stop and a clear on its ready view; its own card takes none', async (t) => {
+  const l = await lab(t)
+  const waits = { version: '1.6.1', tool_confirmation_pending: true, subagents: [{ name: 'self', role: 'run', status: 'waiting' }] }
+  for (const subagents of [waits.subagents, []]) {
+    l.setState({ ...waits, subagents })
+    withScreenPane(l, () => parentView([' ┃ self: Runner needs approval for Bash', ' ┃ ctrl+k approve']))
+    l.got.length = 0
+    const res = await sendToAgy(A, 'hello there', l.deps)
+    assert.equal(res.ok, true, res.message)
+    await settle()
+    assert.deepEqual(l.got, ['hello there \r'])
+  }
+  l.setState({ ...waits, agent_state: 'working' })
+  stopsAfter(l, 1)
+  l.got.length = 0
+  const stop = await stopAgy(A, l.deps, () => Date.now() + 2e9)
+  assert.equal(stop.ok, true, stop.message)
+  // ⚠️ not on the subagent's approval dialog, nor without a screen to check
+  l.setState(waits)
+  withScreenPane(l, () => v161.childOpen)
+  l.got.length = 0
+  assert.equal((await sendToAgy(A, 'hello', l.deps)).ok, false)
+  l.deps.readScreen = async () => undefined
+  assert.equal((await sendToAgy(A, 'hello', l.deps)).ok, false)
+  // ⚠️ its own card: refused as a card, whatever the screen says
+  l.setState({ ...waits, agent_state: 'tool_use' })
+  withScreenPane(l, () => parentView())
+  assert.equal((await sendToAgy(A, 'hello', l.deps)).reason, 'waiting')
+  assert.equal((await stopAgy(A, l.deps, () => Date.now() + 3e9)).reason, 'waiting')
+  await settle()
+  assert.deepEqual(l.got, [])
+})
+
+test('★★ 1.6.1: no card key while the parent’s input box is on the screen (the flag can be a hidden worker’s)', async (t) => {
+  const l = await lab(t)
+  const call = { name: 'run_command', args: { CommandLine: 'ls -la' } }
+  appendFileSync(l.transcript, JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: new Date((BASE - 60) * 1000).toISOString(), tool_calls: [call] }) + '\n')
+  utimesSync(l.transcript, BASE - 50, BASE - 50)
+  l.setState({ agent_state: 'tool_use', tool_confirmation_pending: true, version: '1.6.1' })
+  l.deps.answerSettleMs = 0
+  const mark = { pid: PID, stateMtimeMs: BASE * 1000, step: 1, index: 0, callAt: (BASE - 60) * 1000 }
+  withScreenPane(l, () => parentView())
+  for (const b of ['allow', 'deny'] as const) assert.deepEqual(await answerAgyCard(A, mark, b, l.deps), { ok: false, reason: 'changed' })
+  await settle()
+  assert.deepEqual(l.got, [])
+  // its dialog in the box's place: answered
+  withScreenPane(l, () => v161.ownWithChild)
+  assert.deepEqual(await answerAgyCard(A, mark, 'allow', l.deps), { ok: true })
+  await settle()
+  assert.deepEqual(l.got, ['1'])
+})
+
+test('★★ 1.6.1 subagent approval: a background command’s row in the list is passed over, never opened; a two-row status line', async (t) => {
+  const { l, fake, mark } = await approvalLab(t, [
+    { id: 'task', name: 'sleep 240', task: true },
+    { id: K2, name: 'Thinker' },
+    { id: 'task2', name: 'sleep 9', task: true },
+    { id: K1, name: 'Runner', command: 'ls' },
+  ])
+  fake.status = ['[Gemini 4 Neon] p | a title | ctx 4% | high', '  ⏵⏵ auto | weekly 100% left | 5 hours 99% left']
+  l.setState({ agent_state: 'idle', version: '1.6.1', tool_confirmation_pending: true, subagents: [{ name: 'self', role: 'run', status: 'waiting' }, { name: 'self', role: 'think', status: 'running' }] }, BASE)
+  assert.deepEqual(await answerAgyChildApproval(A, mark, 'allow', l.deps), { ok: true })
+  assert.equal(fake.decided.get(K1), '1')
+  assert.deepEqual(fake.keys, ['\x1b[B', '\x1b[B', '\r', '\x1b', '\x1b[B', '\x1b[B', '\r', 'a', '1', '\x1b', '\x1b'])
+  assert.equal(fake.view, 'parent')
+})
+
+test('★ 1.6.1 subagent approval: no Enter once a background command took the row; a subagent not in the list is known missing', async (t) => {
+  {
+    const { l, fake, mark } = await approvalLab(t, [{ id: K1, name: 'Runner', command: 'ls' }])
+    const read = l.deps.readScreen!
+    let focused = 0
+    l.deps.readScreen = async (p) => {
+      const s = await read(p)
+      // the first look that shows the row focused; then a background command starts above it
+      if (fake.focus === 0 && focused++ === 0) fake.list.unshift({ id: 'task', name: 'sleep 240', task: true })
+      return s
+    }
+    assert.deepEqual(await answerAgyChildApproval(A, mark, 'allow', l.deps), { ok: false, reason: 'changed' })
+    assert.ok(focused > 1)
+    assert.equal(fake.keys.includes('\r'), false)
+    assert.equal(fake.decided.size, 0)
+  }
+  {
+    resetAgyUnlistedForTest()
+    const { l, fake, mark } = await approvalLab(t, [{ id: 'task', name: 'sleep 240', task: true }, { id: K2, name: 'Thinker' }])
+    assert.deepEqual(await answerAgyChildApproval(A, mark, 'allow', l.deps), { ok: false, reason: 'changed' })
+    assert.equal(agyUnlisted(mark), true, 'its card does not come back')
+    assert.equal(fake.decided.size, 0)
+    resetAgyUnlistedForTest()
+  }
+})
+
+test('★ a subagent run that was stopped is over: a newer run with the same prompt is matched one-to-one', async (t) => {
+  const l = await lab(t)
+  withChildren(l, [
+    { id: K1, prompt: 'same', asking: false, thinking: true, running: false },
+    { id: K2, prompt: 'same', asking: true },
+  ])
+  const { agyChildQuestions } = await import('./sessions.ts')
+  const of = () => agyChildQuestions({ activeSubagentRoles: ['same'], version: '1.6.1' }, A, l.deps.home).asking.map((a) => [a.child, a.ambiguous])
+  assert.deepEqual(of(), [[K2, true]], 'the other may still be the running one')
+  appendFileSync(transcriptPathOf(K1, l.deps.home), JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 3, created_at: new Date((BASE - 33) * 1000).toISOString(), status: 'CANCELED', content: '' }) + '\n')
+  assert.deepEqual(of(), [[K2, false]])
 })

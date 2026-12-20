@@ -194,8 +194,8 @@ export function commandUi(id: ConfirmKind, session: Pick<SessionSummary, 'tool'>
       title: base.title,
       get body() {
         return t(
-          'PC の agy の入力欄に残っている文字を消します（複数行も）。⚠️ PC で打ちかけていた下書きも消えます（戻せません）。agy が応答中でも消せます（応答は止まりません）。承認や質問が出ているときは消しません。',
-          'Clears any text left in the agy input box on the PC (several lines too). ⚠️ Any draft being typed on the PC is also lost (cannot be undone). It works while agy is working (the response goes on). Nothing is cleared while an approval or a question is up.',
+          'PC の agy の入力欄に残っている文字を消します（複数行も）。⚠️ PC で打ちかけていた下書きも消えます（戻せません）。agy が応答中でも消せます（応答は止まりません）。agy が承認や質問の画面を出しているときは消しません。',
+          'Clears any text left in the agy input box on the PC (several lines too). ⚠️ Any draft being typed on the PC is also lost (cannot be undone). It works while agy is working (the response goes on). Nothing is cleared while agy shows an approval or a question in place of the box.',
         )
       },
       ok: base.ok,

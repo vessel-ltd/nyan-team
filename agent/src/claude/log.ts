@@ -9,6 +9,7 @@
 
 import { type FileHandle, open } from 'node:fs/promises'
 import { clipUserText, type LogEntry } from '../../../shared/types.ts'
+import { unwrapPasted } from './pasted.ts'
 import { senderName } from './inbox.ts'
 import { t } from '../../../shared/i18n.ts'
 
@@ -390,7 +391,7 @@ function entriesOf(rec: Rec, foldNotices: boolean): LogEntry[] {
     //    no origin at all (older CLIs) stays hidden as before.
     const origin = at2['origin']
     if (origin && typeof origin === 'object' && (origin as Rec)['kind'] === 'human') {
-      return [{ kind: 'user', at, ...clipUserText(prompt, TEXT_MAX) }]
+      return [{ kind: 'user', at, ...clipUserText(unwrapPasted(prompt), TEXT_MAX) }]
     }
     if (!isPeerOrigin(origin)) return []
     return [
@@ -463,12 +464,13 @@ function entriesOf(rec: Rec, foldNotices: boolean): LogEntry[] {
         }
       }
       const text = textOf(content)
-      if (text.trim()) out.unshift({ kind: 'user', at, ...clipUserText(text, TEXT_MAX) })
+      if (text.trim()) out.unshift({ kind: 'user', at, ...clipUserText(unwrapPasted(text), TEXT_MAX) })
       return out
     }
     const text = textOf(content)
     if (!text.trim()) return []
-    return [{ kind: 'user', at, ...clipUserText(text, TEXT_MAX) }]
+    // ★ As typed: pasted parts without Claude Code's wrapper (`pasted.ts`)
+    return [{ kind: 'user', at, ...clipUserText(unwrapPasted(text), TEXT_MAX) }]
   }
 
   if (type === 'assistant') {

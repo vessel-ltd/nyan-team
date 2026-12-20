@@ -711,9 +711,10 @@ export interface HookEvent {
    * Notification kind.
    *   permission … asking for approval (= really needs a response)
    *   idle       … idle notice (fires a while after a turn ends)
+   *   resumed    … ★ the CLI goes on by itself after a usage limit (`quota_auto_resume_fired`): a start, never rung
    * ⚠️ Only the category is stored. The notification body is not stored (§6.2).
    */
-  notice?: 'permission' | 'idle'
+  notice?: 'permission' | 'idle' | 'resumed'
   /**
    * ★★ The id of that turn (the CLI `prompt_id`). Added 2026-09-21.
    *

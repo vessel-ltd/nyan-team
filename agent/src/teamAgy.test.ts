@@ -2132,6 +2132,18 @@ test('★ PC-wait notice: a stale approval flag after the turn ended answered is
   assert.equal(rig.told.length, 0)
 })
 
+test('★ PC-wait notice: a stale approval flag after the turn was stopped is not a wait either (agy 1.5.22+: CANCELED)', async () => {
+  const r = createTeam(LEADER, [member], undefined)
+  assert.ok(r.ok)
+  const T = Date.now() - 60_000
+  const { rig, deps } = netRig([userInput(3, T), { ...said(4, ''), status: 'CANCELED' }], T + 10_000)
+  stateAt(T + 1000, { tool_confirmation_pending: true })
+  await agyTeamPcWaits(deps)
+  rig.clock += AGY_PC_WAIT_MS * 2
+  await agyTeamPcWaits(deps)
+  assert.equal(rig.told.length, 0)
+})
+
 test('★★ wiring: a team’s send to an agy member types only into an empty input box (`emptyBoxOnly`, user decision 2026-11-28)', () => {
   const src = readFileSync(new URL('./routes/team.ts', import.meta.url), 'utf8')
   const code = src.split('\n').filter((l) => !l.trim().startsWith('//') && !l.trim().startsWith('*')).join('\n')
