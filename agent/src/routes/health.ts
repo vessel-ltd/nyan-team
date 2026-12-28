@@ -45,6 +45,8 @@ export const AGENT_FEATURES: AgentFeature[] = [
   'team-controls',
   // ★ Usage limit lines per profile (`POST /usage/limit` / 2026-12-01 / `usageLimits.ts`)
   'usage-limit',
+  // ★ `POST /permission/sign-in` (an MCP sign-in finished on the phone / 2026-12-28 / `claude/signInLink.ts`)
+  'sign-in-link',
 ]
 
 export async function health(): Promise<AgentHealth> {

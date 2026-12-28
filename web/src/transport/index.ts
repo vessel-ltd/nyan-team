@@ -19,6 +19,7 @@ import type {
   LogPage,
   PeersResult,
   PermissionRequest,
+  SignInLink,
   PushStatus,
   UsageLimit,
   UsageLimitResult,
@@ -231,7 +232,11 @@ export interface Transport {
      */
     /** `tool`: which tool's session (absent = Claude) — a row built from the mark must keep it */
     autoApprove?: { id: string; until: string; tool?: 'codex' | 'agy' }[]
+    /** ★ Sign-ins waiting for a person (old agents: none) */
+    signIns?: SignInLink[]
   }>
+  /** ★ The address a sign-in ended on, pasted back (`SignInLink`). ⚠️ Only for a `SignInLink` this agent listed */
+  finishSignIn(key: string, url: string): Promise<{ ok: boolean; reason?: string; unsure?: true }>
   /**
    * Approve / deny. ok:false means it timed out or was handled on the PC.
    *
@@ -249,8 +254,11 @@ export interface Transport {
     notes?: Record<string, string>,
     /** ★ "Skip" for an agy question (docs/AGY.md §13): the agent refuses a bare deny there (an older PWA said "stop") */
     skip?: true,
+    /** ★ "Allow sign-in" on a `signInHere` card */
+    signIn?: true,
+    // ★ `unsure` (with `ok: false`): it may have taken effect all the same
     // ★ `at`: the agent's time the answer took effect (only for an agy card / used to close older notifications)
-  ): Promise<{ ok: boolean; reason?: string; at?: string }>
+  ): Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }>
 
   /**
    * ★★ Register this device (③'s device keys / ARCHITECTURE §14.1.2.16).

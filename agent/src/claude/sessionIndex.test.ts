@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   liveClaudeProcess,
+  soleClaudeProcess,
   indexDirFailure,
   shouldTrustIndex,
   invalidateLiveSessions,
@@ -526,4 +527,33 @@ test('★★ liveClaudeProcess: the running process of a session, with a start t
   await writeFile(join(a, 'sessions', '105.json'), JSON.stringify({ pid: 105, sessionId: 's3' }))
   starts[105] = '42'
   assert.equal(await liveClaudeProcess(dirs, 's3', alive), undefined)
+})
+
+test('★★★ soleClaudeProcess: nobody when the session is open in two windows, or when that cannot be told', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'nyan-sole-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dirs = [{ dir: root, account: '.a' }] as unknown as Parameters<typeof soleClaudeProcess>[0]
+  await mkdir(join(root, 'sessions'))
+  const put = (pid: number, body: string) => writeFile(join(root, 'sessions', `${pid}.json`), body)
+  const entry = (pid: number, sessionId: string) => JSON.stringify({ pid, sessionId, procStart: `${pid}`, startedAt: pid })
+  const alive = (pid: number) => (pid < 200 ? `${pid}` : pid < 300 ? null : undefined)
+  await put(101, entry(101, 's1'))
+  await put(102, entry(102, 'other'))
+  await put(201, '{ broken, but its process is gone')
+  assert.deepEqual(await soleClaudeProcess(dirs, 's1', alive), { pid: 101, procStart: '101' })
+  assert.equal(await soleClaudeProcess(dirs, 'nope', alive), undefined)
+  await put(103, '{ being written')
+  assert.equal(await soleClaudeProcess(dirs, 's1', alive), undefined, 'an unreadable file of a living process')
+  await put(103, entry(103, 's1'))
+  assert.equal(await soleClaudeProcess(dirs, 's1', alive), undefined, 'two windows')
+  await put(103, JSON.stringify({ pid: 103, sessionId: 's1' }))
+  assert.equal(await soleClaudeProcess(dirs, 's1', alive), undefined, 'a living one without its start time')
+  await put(103, entry(103, 'other'))
+  await put(302, entry(302, 's1'))
+  assert.equal(await soleClaudeProcess(dirs, 's1', alive), undefined, 'one whose start time cannot be read now')
+  await put(302, entry(302, 'other'))
+  await put(202, entry(202, 's1'))
+  assert.ok(await soleClaudeProcess(dirs, 's1', alive), 'a dead one does not count')
+  await put(301, 'x')
+  assert.equal(await soleClaudeProcess(dirs, 's1', alive), undefined, 'cannot tell whether it lives')
 })

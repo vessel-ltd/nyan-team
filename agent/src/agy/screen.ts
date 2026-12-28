@@ -29,12 +29,17 @@ const SCREEN_MAX = 1024 * 1024
 export const SCREEN_TIMEOUT_MS = 1500
 
 /** ★ The screen of the agy behind this relay socket; undefined = cannot be read now */
-export function readAgyScreen(socketPath: string, timeoutMs = SCREEN_TIMEOUT_MS): Promise<string | undefined> {
+export async function readAgyScreen(socketPath: string, timeoutMs = SCREEN_TIMEOUT_MS): Promise<string | undefined> {
+  return (await askRelay(socketPath, timeoutMs))?.toString('utf8')
+}
+
+/** What a relay answers to `SCREEN_REQUEST`, as it came (⚠️ only one whose registration says it answers) */
+export function askRelay(socketPath: string, timeoutMs = SCREEN_TIMEOUT_MS): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = []
     let size = 0
     let done = false
-    const finish = (v: string | undefined): void => {
+    const finish = (v: Buffer | undefined): void => {
       if (done) return
       done = true
       clearTimeout(timer)
@@ -51,7 +56,7 @@ export function readAgyScreen(socketPath: string, timeoutMs = SCREEN_TIMEOUT_MS)
     })
     // ⚠️ Nothing at all is "not readable", never a blank screen: the relay answers so when its screen broke, and closes a
     //    connection it does not admit the same way (agy review: a blank read as "the dialog is gone" ⇒ a false success)
-    sock.on('end', () => finish(size === 0 ? undefined : Buffer.concat(chunks).toString('utf8')))
+    sock.on('end', () => finish(size === 0 ? undefined : Buffer.concat(chunks)))
     sock.on('error', () => finish(undefined))
   })
 }

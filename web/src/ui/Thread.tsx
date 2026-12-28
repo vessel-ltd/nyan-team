@@ -10,6 +10,7 @@ import type {
   CommandId,
   LogEntry,
   PermissionRequest,
+  SignInLink,
   SessionSummary,
 } from '../../../shared/types.ts'
 import { hhmm } from '../time.ts'
@@ -24,6 +25,7 @@ import { ctxText, formatTokens, modelText } from './tokens.ts'
 import { prepareFile, uploadFile } from './attach.ts'
 import { beginSend, consumeAfterReload, finishSend, noteArrivals, RELOAD_SLACK_MS, type PendingSend } from './pending.ts'
 import { Permissions } from './Permissions.tsx'
+import { SignInLinks } from './SignInLinks.tsx'
 import { sendMark } from './sendMark.ts'
 import {
   commandUi,
@@ -75,6 +77,8 @@ export function Thread({
   session,
   canSend = false,
   permissions,
+  signIns,
+  onSignIn,
   quietPermissions = 0,
   features: agentFeatures,
   permissionsKnown = false,
@@ -109,6 +113,9 @@ export function Thread({
    *   The list only tells you "approval pending"; you answer after going in.
    */
   permissions: (PermissionRequest & { endpointId: string })[]
+  /** ★ Sign-ins this session waits for (`SignInLinks.tsx`) */
+  signIns: (SignInLink & { endpointId: string })[]
+  onSignIn: (item: SignInLink & { endpointId: string }, url: string) => Promise<{ ok: boolean; reason?: string }>
   /**
    * ★ The number of "approvals that will appear in a few seconds" (from subagents / the agent's `quiet`).
    * ⚠️ Without this, during the quiet 6-second wait we would show the **lie**
@@ -253,8 +260,10 @@ export function Thread({
   const [usable, setUsable] = useState<{ top: number; bottom: number }>({ top: 0, bottom: 0 })
   // ⚠️ The initial-load effect does not depend on `permissions` (that would trigger a re-fetch).
   //    To see the latest value then, it is mirrored into a ref
-  const permissionsRef = useRef(permissions)
-  permissionsRef.current = permissions
+  /** ★ What the person can answer here: approvals, and sign-ins (`SignInLinks.tsx`). For the screen's signals only */
+  const cardKeys = [...permissions.map((p) => p.key), ...signIns.map((s) => s.key)]
+  const cardsRef = useRef(cardKeys)
+  cardsRef.current = cardKeys
   /**
    * ★★ Decide "are you looking around the approvals" **by position** (2026-08-19 `/code-review`, medium #1).
    *
@@ -277,9 +286,9 @@ export function Thread({
 
   /** To the boundary if there are cards, otherwise to the bottom */
   const settleView = (behavior?: ScrollBehavior): void => {
-    const el = permissionsRef.current.length > 0 ? permTopRef.current : bottomRef.current
+    const el = cardsRef.current.length > 0 ? permTopRef.current : bottomRef.current
     el?.scrollIntoView(
-      permissionsRef.current.length > 0
+      cardsRef.current.length > 0
         ? { block: 'center', ...(behavior ? { behavior } : {}) }
         : behavior
           ? { behavior }
@@ -361,7 +370,7 @@ export function Thread({
   // ★ The header over the replies (Claude / Codex / agy / `tool.ts`)
   const speaker = speakerName(session, sessionId)
   const noAnswerable =
-    permissionsKnown && permissions.length === 0 && quietHere === 0 && session?.status === 'waiting'
+    permissionsKnown && cardKeys.length === 0 && quietHere === 0 && session?.status === 'waiting'
   // ⚠️ The key **includes the endpoint too** (re-reading the same sessionId from another machine is a different matter)
   staleGate.current = armStale(
     staleGate.current,
@@ -422,7 +431,7 @@ export function Thread({
       Math.abs(prev.top - next.top) < 0.5 && Math.abs(prev.bottom - next.bottom) < 0.5 ? prev : next,
     )
     const el = permsRef.current
-    const box = el && permissionsRef.current.length > 0 ? el.getBoundingClientRect() : null
+    const box = el && cardsRef.current.length > 0 ? el.getBoundingClientRect() : null
     setPermBox((prev) => {
       if (box === null) return prev === null ? prev : null
       if (prev && Math.abs(prev.top - box.top) < 0.5 && Math.abs(prev.bottom - box.bottom) < 0.5) {
@@ -672,7 +681,7 @@ export function Thread({
           //    Only this path jumped straight to `bottomRef`, so it **yanked to the bottom edge of the cards and
           //    pushed the preceding text off screen** (the same bug surviving on another path).
           //    There is "⚠ Approval needed ↓" for noticing, so do not pull the ground from under the reader.
-          if (nearBottom && permissionsRef.current.length === 0) {
+          if (nearBottom && cardsRef.current.length === 0) {
             requestAnimationFrame(() => bottomRef.current?.scrollIntoView())
           }
         } catch {
@@ -882,7 +891,7 @@ export function Thread({
   // ⚠️⚠️ `atBottomRef` cannot be used either (**it becomes false the moment we scroll to the boundary**, so
   //    the second and later cards stop appearing / 2026-08-19 `/code-review`, medium #1).
   //    ⇒ Look at **the position itself** with `cardAreaVisible()`.
-  const permKeys = permissions.map((p) => p.key).join(',')
+  const permKeys = cardKeys.join(',')
   // ⚠️⚠️ Scroll **only when they increase** (2026-08-19 codex review, medium #1).
   //    This effect also runs **when answering reduces them or they are reordered**, so
   //    without the condition it **yanks you back while reading a card**.
@@ -890,7 +899,7 @@ export function Thread({
   useEffect(() => {
     const added = addedKeys(
       seenKeysRef.current ? seenKeysRef.current.split(',') : [],
-      permissions.map((p) => p.key),
+      cardKeys,
     )
     seenKeysRef.current = permKeys
     if (added === 0) return
@@ -1052,7 +1061,7 @@ export function Thread({
   }
 
   const area = permArea(permBox?.top, permBox?.bottom, usable.top, usable.bottom)
-  const permBelow = needsPermSignal(area, permissions.length)
+  const permBelow = needsPermSignal(area, cardKeys.length)
 
   /**
    * ★ What goes in the sticky bar's "…". **This is the place for future additions**.
@@ -1222,6 +1231,7 @@ export function Thread({
              and no signal appeared even when the cards scrolled away upward (codex round 3, medium #2) */}
       <div ref={permsRef} class="permswrap">
         <Permissions items={permissions} onAnswer={onAnswer} inThread />
+        <SignInLinks items={signIns} onSubmit={onSignIn} />
       </div>
 
       {/* ★ Explains "the list says needs attention, but inside there is no way to answer".
@@ -1363,8 +1373,8 @@ export function Thread({
               {t('PCの画面で承認を待っています。', 'The PC screen is waiting for an approval. ')}
               <strong>{t('この承認はスマホからは答えられません', 'This approval can’t be answered from the phone')}</strong>
               {t(
-                '（agent の再起動・時間切れ・フック未設置などで、返す先がありません）。PCで答えてください。',
-                ' (there is nowhere to send the answer, e.g. the agent restarted, it timed out, or the hook is not installed). Please answer on the PC.',
+                '（PC での操作が必要な承認（MCP のサインインなど）か、agent の再起動・時間切れ・フック未設置などで返す先が無い承認です）。PCで答えてください。',
+                ' (it either needs a person at the PC, such as an MCP sign-in, or has nowhere to send the answer: the agent restarted, it timed out, or the hook is not installed). Please answer on the PC.',
               )}
             </>
           ) : (
@@ -1419,14 +1429,14 @@ export function Thread({
               settleView('smooth')
             }
           }}
-          aria-label={t('承認まで移動', 'Go to approval')}
+          aria-label={permissions.length > 0 ? t('承認まで移動', 'Go to approval') : t('サインインまで移動', 'Go to sign-in')}
         >
           {/* ★★ Show the count (2026-08-19 `/code-review`, medium #1).
               Since we decided **not to steal the scroll** when a second card arrives,
               this text changing is the only signal. Without a number you cannot tell "it increased".
               ⚠️ Show the direction too (the cards may have scrolled **up** / same-day codex medium #2) */}
-          ⚠ {t('承認が必要です', 'Approval needed')}
-          {permissions.length > 1 ? t(`（${permissions.length}件）`, ` (${permissions.length})`) : ''}{' '}
+          ⚠ {permissions.length > 0 ? t('承認が必要です', 'Approval needed') : t('サインインが必要です', 'Sign-in needed')}
+          {cardKeys.length > 1 ? t(`（${cardKeys.length}件）`, ` (${cardKeys.length})`) : ''}{' '}
           {signalTarget(area) === 'down' ? '↓' : '↑'}
         </button>
       ) : !atBottom ? (

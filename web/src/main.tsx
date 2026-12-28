@@ -13,6 +13,7 @@ import {
   type AgentEvent,
   type AgentFeature,
   type PermissionRequest,
+  type SignInLink,
   type SessionSummary,
 } from '../../shared/types.ts'
 import {
@@ -91,6 +92,8 @@ interface EndpointState {
   everFetched: boolean
   /** ★ Pending approvals (M4-1). Present only while the hook is waiting */
   permissions: PermissionRequest[]
+  /** ★ Sign-ins waiting for a person (`ui/SignInLinks.tsx`) */
+  signIns: SignInLink[]
   /**
    * ★ Whether the pending-approval list **could be fetched**.
    *
@@ -162,6 +165,7 @@ function emptyState(e: AgentEndpoint): EndpointState {
     endpoint: e,
     ...EMPTY_LIST,
     permissions: [],
+    signIns: [],
     permissionsKnown: false,
     connected: false,
     beats: 0,
@@ -384,6 +388,7 @@ function App() {
           ...markOfflineList(cur),
           // ★ Don't show pending approvals of unreachable machines (no one to answer to)
           permissions: [],
+          signIns: [],
           // ⚠️ But they aren't "resolved", so don't use this as material for notification cleanup
           permissionsKnown: false,
           // ★★ Clear `quiet` too (codex review medium #2, 2026-08-18).
@@ -440,6 +445,7 @@ function App() {
                 at: r.at,
                 // ★ Auto-approve markers (used to mark synthetic rows)
                 autoApprove: r.autoApprove,
+                signIns: r.signIns ?? [],
                 known: true,
               }))
               .catch(() => ({
@@ -448,6 +454,7 @@ function App() {
                 pendingTags: undefined as string[] | undefined,
                 at: undefined as string | undefined,
                 autoApprove: undefined as { id: string; until: string }[] | undefined,
+                signIns: [] as SignInLink[],
                 known: false,
               })),
           ])
@@ -465,6 +472,7 @@ function App() {
             build: health.build,
             ...list,
             permissions: perms.permissions,
+            signIns: perms.signIns,
             // ★ Number of "approvals appearing in a few seconds". **Don't treat it like 0** (Thread would show false guidance)
             quietPermissions: perms.quiet,
             pendingTags: perms.pendingTags,
@@ -674,11 +682,21 @@ function App() {
     feedback?: string,
     notes?: Record<string, string>,
     skip?: true,
-  ): Promise<{ ok: boolean; reason?: string; at?: string }> => {
+    signIn?: true,
+  ): Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }> => {
     const tr = transports.find((x) => x.endpoint.id === endpointId)
     if (!tr) return { ok: false, reason: t('接続先が見つかりません', 'Connection not found') }
-    const res = await tr.answerPermission(key, behavior, answers, feedback, notes, skip)
+    const res = await tr.answerPermission(key, behavior, answers, feedback, notes, skip, signIn)
     void refresh(new Set([endpointId]))
+    return res
+  }
+
+  /** ★ The address an MCP sign-in ended on (`ui/SignInLinks.tsx`): only to the machine whose session waits for it */
+  const finishSignIn = async (item: SignInLink & { endpointId: string }, url: string) => {
+    const tr = transports.find((x) => x.endpoint.id === item.endpointId)
+    if (!tr) return { ok: false, reason: t('接続先が見つかりません', 'Connection not found') }
+    const res = await tr.finishSignIn(item.key, url)
+    void refresh(new Set([item.endpointId]))
     return res
   }
 
@@ -896,6 +914,11 @@ function App() {
         }}
         waitConfirmed={isConfirmedWait(confirmedWait.current, openSessionId, Date.now())}
         permissions={pendingPerms.filter((p) => p.sessionId === openSessionId)}
+        /* ⚠️ Only of the PC this thread is of (the same id can be on two: the address must not go to the other) */
+        signIns={all
+          .filter((s) => s.endpoint.id === transport.endpoint.id)
+          .flatMap((s) => s.signIns.filter((l) => l.sessionId === openSessionId).map((l) => ({ ...l, endpointId: s.endpoint.id })))}
+        onSignIn={finishSignIn}
         quietPermissions={ownerState?.quietPermissions ?? 0}
         /* ★ Features the agent has (absent = old agent ⇒ don't show buttons) */
         features={ownerState?.features}

@@ -162,6 +162,7 @@ test('★★★ feature flags correspond to the endpoints actually registered', 
     'team-controls': '/sessions/x/team/disband',
     // ★ Usage limit lines (2026-12-01): drawn with POST; read in `GET /usage`
     'usage-limit': '/usage/limit',
+    'sign-in-link': '/permission/sign-in',
   }
   const METHOD: Record<string, string> = { 'log-follow': 'GET', usage: 'GET', 'usage-history': 'GET' }
   for (const feature of AGENT_FEATURES) {

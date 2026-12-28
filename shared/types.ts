@@ -257,7 +257,23 @@ export interface AccountInfo {
  * ⇒ **When adding an endpoint, add a marker here too** (while machines are updated one by one they are always mixed).
  * ⚠️ Without the marker (= an old agent), **do not show it** (fail-closed).
  */
+/**
+ * ★★ A sign-in Claude Code is waiting for, after "Sign in with browser" was chosen on the phone
+ *   (2026-12-28 / `agent/src/claude/signInLink.ts` / the feature mark is `sign-in-link`).
+ */
+export interface SignInLink {
+  key: string
+  sessionId: string
+  /** The MCP server's name */
+  server: string
+  /** The link Claude Code shows on the PC */
+  url: string
+  at: string
+}
+
 export type AgentFeature =
+  /** `POST /permission/sign-in` (the address pasted back for a `SignInLink`) */
+  | 'sign-in-link'
   /** `POST /sessions/:id/command` (slash commands from the table) */
   | 'slash-commands'
   /** `POST /sessions/:id/clear` (clear the PC's input field / Ctrl-U) */
@@ -888,6 +904,24 @@ export interface PermissionRequest {
    */
   interaction?: Interaction
   /**
+   * ★★ The CLI wants a person **at the PC** for this one: it silently discards a hook's `allow`, so "Allow" on the
+   *   phone does nothing and the PC keeps waiting (2026-12-27 / measured on 2.1.358 / `agent/src/claude/interaction.ts`
+   *   `needsPcOf`). A `deny` does work.
+   *   `always` = certain ⇒ the screen shows no "Allow" and the agent refuses one.
+   *   `likely` = the payload looks like it ⇒ "Allow" stays, with a warning (a wrong guess must not take the button away).
+   */
+  needsPc?: 'always' | 'likely'
+  /**
+   * ★★ With `needsPc: 'always'`: this agent can finish the sign-in itself once a person presses the button
+   *   (2026-12-28 / `agent/src/claude/signIn.ts`). The screen shows the PC's warning and sends `signIn: true`
+   *   (⚠️ a bare `allow` is still refused: an older PWA never showed the warning).
+   */
+  signInHere?: true
+  /** ★ "Sign in now?" of an MCP server (`isMcpSignIn`): answering works, but the sign-in page opens **on the PC** */
+  signInOnPc?: true
+  /** ★ …and its link will be shown on the phone too (`SignInLink`): this session's screen can be read */
+  signInLink?: true
+  /**
    * ★ The request's identity **across replays** (agent-internal; screens ignore it / 2026-11-19 / teams). A Codex card's
    *   `key` changes when the daemon replays the same request after a reconnect (it carries the connection generation);
    *   this does not. Absent = the key without its generation is the identity (Claude).
@@ -950,6 +984,8 @@ export type Interaction =
 export interface PermissionAnswer {
   key: string
   behavior: 'allow' | 'deny'
+  /** ★ "Allow sign-in" on a `signInHere` card (with `allow`) */
+  signIn?: true
   /** Question text → chosen labels (sent as an array even for single choice) */
   answers?: Record<string, string[]>
   /**

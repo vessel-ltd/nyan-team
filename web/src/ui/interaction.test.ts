@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { Interaction, InteractionOption } from '../../../shared/types.ts'
-import { answerComplete, byQuestion, needsSubmit, notesToSend, previewText, tapAnswers } from './interaction.ts'
+import { answerComplete, byQuestion, needsSubmit, notesToSend, pcNote, previewText, signInFlag, tapAnswers } from './interaction.ts'
 
 // ★★ Decide in one place whether to "answer on tap" or "answer with a submit button" (2026-08-18).
 //
@@ -186,4 +187,29 @@ test('question texts that name prototype members are looked up as own keys only 
   assert.equal(answerComplete(two, {}, { ordinary: 'x', toString: 'y' } as Record<string, string>), true)
   assert.equal(byQuestion({}, 'toString'), undefined)
   assert.equal(byQuestion({}, '__proto__'), undefined)
+})
+
+// ── ★★ Cards the phone cannot fully answer (2026-12-27)
+test('★★ pcNote: a card without "Allow" always says where to answer', () => {
+  assert.match(pcNote({ needsPc: 'always' }) ?? '', /PC/)
+  assert.match(pcNote({ needsPc: 'likely' }) ?? '', /PC/)
+  assert.match(pcNote({ signInOnPc: true }) ?? '', /PC/)
+  // ⚠️ A background agent's prompt may not be on the PC screen: say what to do then too
+  assert.match(pcNote({ needsPc: 'always', subagent: {} }) ?? '', /deny it here|ここから拒否/)
+  assert.match(pcNote({ needsPc: 'likely', agentType: 'x' }) ?? '', /can’t deny it afterwards|あとから拒否できません/)
+  // ★★★ The PC's own warning (the press here stands in for the one there)
+  assert.match(pcNote({ needsPc: 'always', signInHere: true }) ?? '', /someone else’s account|他人のアカウント/)
+  assert.equal(pcNote({}), undefined)
+  // ⚠️ The card itself: the note is drawn, and only `always` loses the button
+  const card = readFileSync(new URL('./Permissions.tsx', import.meta.url), 'utf8')
+  assert.match(card, /\{pcNote\(p\) \? <p class="notice warn">\{pcNote\(p\)\}<\/p> : null\}/)
+  assert.match(card, /\) : p\.needsPc === 'always' && !p\.signInHere \? null : \(\s*<button\s+class="permok"/)
+  // ★ An outcome the agent is not sure of is not "did not reach"
+  assert.match(card, /attempt, res\.unsure\)/)
+  // ★ "Allow sign-in": every allow goes through `answer`, which marks it
+  assert.equal(signInFlag({ signInHere: true }, 'allow'), true)
+  assert.equal(signInFlag({ signInHere: true }, 'deny'), undefined)
+  assert.equal(signInFlag({}, 'allow'), undefined)
+  assert.equal(card.match(/onAnswer\(/g)?.length, 1)
+  assert.match(card, /await onAnswer\([^\n]*signInFlag\(item, behavior\)\)/)
 })

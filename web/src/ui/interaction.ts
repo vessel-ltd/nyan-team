@@ -1,4 +1,65 @@
-import type { Interaction } from '../../../shared/types.ts'
+import type { Interaction, PermissionRequest } from '../../../shared/types.ts'
+import { t } from '../../../shared/i18n.ts'
+
+/**
+ * ★★ What to say on a card the phone cannot fully answer (2026-12-27 / `needsPc`, `signInOnPc` in `shared/types.ts`).
+ * ⚠️ `always` must name **where** to answer: that card has no "Allow". `undefined` = an ordinary card.
+ */
+export function pcNote(p: Pick<PermissionRequest, 'needsPc' | 'signInHere' | 'signInOnPc' | 'signInLink' | 'agentType' | 'subagent'>): string | undefined {
+  // ★★ The warning Claude Code shows on the PC for this (⚠️ keep it: the press here stands in for the one there)
+  if (p.signInHere) {
+    return t(
+      'PC の Claude Code に、MCP サーバーへのサインインを渡します。このサインインを自分で始めて、この URL をいま自分のブラウザからコピーしたときだけ進めてください。よそから渡された URL だと、このサーバーが他人のアカウントにつながることがあります。',
+      'This hands the MCP server’s sign-in to Claude Code on the PC. Go on only if you started this sign-in and just copied this URL from your own browser. A URL from anywhere else can connect this server to someone else’s account.',
+    )
+  }
+  // ⚠️ A background agent's request may not be on the PC screen at all (CLAUDE.md §2): do not promise a "Yes" there
+  if (p.needsPc === 'always' && (p.agentType || p.subagent)) {
+    return t(
+      'この承認は、スマホからは許可できません（Claude Code が PC での操作を求めています）。PC の画面に確認が出ていれば、そこで許可してください。出ていなければ、ここから拒否すると先へ進みます。',
+      'This can’t be allowed from the phone (Claude Code wants a person at the PC). If the prompt is on the PC screen, allow it there. If not, deny it here to let the agent move on.',
+    )
+  }
+  if (p.needsPc === 'always') {
+    return t(
+      'この承認は、スマホからは許可できません（Claude Code が PC での操作を求めています）。PC の画面で「Yes」を選んでください。拒否はここからできます。',
+      'This can’t be allowed from the phone (Claude Code wants a person at the PC). Choose “Yes” on the PC screen. You can deny it here.',
+    )
+  }
+  if (p.needsPc === 'likely' && (p.agentType || p.subagent)) {
+    return t(
+      'この承認は、スマホで許可しても進まないことがあります（PC での操作を求めるツールのようです）。許可するとこのカードは消えて、あとから拒否できません。PC の画面に確認が出ていればそこで答え、出ていなければ拒否するのが確実です。',
+      'Allowing this from the phone may have no effect (the tool seems to want a person at the PC), and the card goes away, so you can’t deny it afterwards. If the prompt is on the PC screen, answer there. If not, denying it is the sure way.',
+    )
+  }
+  if (p.needsPc === 'likely') {
+    return t(
+      'この承認は、スマホで許可しても進まないことがあります（PC での操作を求めるツールのようです）。進まないときは PC の画面で答えてください。',
+      'Allowing this from the phone may have no effect (the tool seems to want a person at the PC). If nothing happens, answer on the PC screen.',
+    )
+  }
+  if (p.signInLink) {
+    return t(
+      '「Sign in with browser」を選ぶと、PC のブラウザが開きます。リンクを読み取れれば、このスマホにも出ます（出ないときは PC で続けてください）。',
+      '“Sign in with browser” opens the browser on the PC. If the link can be read, it is shown on this phone too (if not, go on at the PC).',
+    )
+  }
+  if (p.signInOnPc) {
+    return t(
+      'サインインの画面は PC のブラウザで開きます。PC の前にいるときに選んでください。',
+      'The sign-in page opens in the browser on the PC. Choose it when you are at the PC.',
+    )
+  }
+  return undefined
+}
+
+/**
+ * ★★ What marks an "Allow sign-in" (`PermissionAnswer.signIn`): the agent refuses a bare allow on that card.
+ * ⚠️ Decided here from the card, not by each button: there are two ways to allow (at once, or after "not all of it is shown").
+ */
+export function signInFlag(p: Pick<PermissionRequest, 'signInHere'>, behavior: 'allow' | 'deny'): true | undefined {
+  return p.signInHere && behavior === 'allow' ? true : undefined
+}
 
 /**
  * ★★ Whether an approval with choices is "answered the moment it is tapped" or "answered with a submit button".

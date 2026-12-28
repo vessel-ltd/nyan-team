@@ -14,7 +14,7 @@ import { sessionMessage } from './message.ts'
 import { deviceRevoke, devicesList, pairDevice, pairToken, pairTokenCancel, pairTokenStatus } from './devices.ts'
 import { deviceHandshake } from './handshake.ts'
 import { peers } from './peers.ts'
-import { permissionAnswer, permissionRequest, permissions } from './permission.ts'
+import { permissionAnswer, permissionRequest, permissions, permissionSignIn } from './permission.ts'
 import { pushStatus, pushSubscribe, pushTest, pushUnsubscribe } from './push.ts'
 import { sessionFollow, sessionLog, sessions } from './sessions.ts'
 import { uploadRoutes } from './uploads.ts'
@@ -105,6 +105,7 @@ export function buildRouter(): Router {
   router.post('/permission', permissionRequest)
   router.get('/permissions', permissions)
   router.post('/permission/answer', permissionAnswer)
+  router.post('/permission/sign-in', permissionSignIn)
 
   router.get('/push/status', pushStatus)
   router.post('/push/subscribe', pushSubscribe)

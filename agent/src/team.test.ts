@@ -98,6 +98,10 @@ test('★★★ mayLeaderAnswer: member, delegated, not expired, after the grant
   assert.equal((mayLeaderAnswer(team, req({ toolName: 'X', interaction: { kind: 'plan' } }), 2000) as { reason: string }).reason, 'plan')
   // ⚠️ AskUserQuestion whose input could not be parsed has no `interaction`: never answered as a yes/no
   assert.equal((mayLeaderAnswer(team, req({ toolName: 'AskUserQuestion' }), 2000) as { reason: string }).reason, 'broken-question')
+  // ★ An allow the CLI would drop is not the leader's (2026-12-27)
+  for (const needsPc of ['always', 'likely'] as const) {
+    assert.equal((mayLeaderAnswer(team, req({ toolName: 'mcp__a__x', needsPc }), 2000) as { reason: string }).reason, 'needs-pc', needsPc)
+  }
   const q = { kind: 'question' as const, questions: [{ question: 'Q?', multiSelect: false, options: [{ label: 'A' }] }] }
   assert.ok(mayLeaderAnswer(team, req({ toolName: 'AskUserQuestion', interaction: q }), 2000).ok)
   resetTeamsForTest()

@@ -5,7 +5,7 @@ import type { PermissionRequest } from '../../../shared/types.ts'
 import { closePermissionNotification, closeSessionNotification } from '../notifications.ts'
 import { clearLost, nextAttempt, rememberLost } from './lostAnswers.ts'
 import { hhmm } from '../time.ts'
-import { answerComplete, byQuestion, needsSubmit, notesToSend, previewText, tapAnswers } from './interaction.ts'
+import { answerComplete, byQuestion, needsSubmit, notesToSend, pcNote, previewText, signInFlag, tapAnswers } from './interaction.ts'
 import { cells } from './previewCells.ts'
 import { t } from '../../../shared/i18n.ts'
 import { accountLabel, agentTypeLabel, suggestionTexts } from './agentText.ts'
@@ -101,7 +101,9 @@ export function Permissions({
     notes?: Record<string, string>,
     /** ★ "Skip" for an agy question */
     skip?: true,
-  ) => Promise<{ ok: boolean; reason?: string; at?: string }>
+    /** ★ "Allow sign-in" (`signInHere`) */
+    signIn?: true,
+  ) => Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }>
   /** Whether it is shown at the bottom of the thread (the same placement as Claude's Android app) */
   inThread?: boolean
 }) {
@@ -171,10 +173,10 @@ export function Permissions({
     try {
       // ★ An agy question's deny is "skip" (the turn goes on); said explicitly (the agent refuses a bare deny there)
       const agyQuestion = item.tool === 'agy' && item.interaction?.kind === 'question'
-      const res = await onAnswer(item.endpointId, item.key, behavior, answers, feedback, notes, agyQuestion && behavior === 'deny' ? true : undefined)
+      const res = await onAnswer(item.endpointId, item.key, behavior, answers, feedback, notes, agyQuestion && behavior === 'deny' ? true : undefined, signInFlag(item, behavior))
       if (!res.ok) {
         setMsg((m) => ({ ...m, [item.key]: res.reason ?? t('もう有効ではありません', 'No longer valid') }))
-        rememberLost(item, res.reason ?? t('もう有効ではありません', 'No longer valid'), attempt)
+        rememberLost(item, res.reason ?? t('もう有効ではありません', 'No longer valid'), attempt, res.unsure)
         // ⚠️⚠️ **Do not dismiss the notification when it did not go through** (2026-08-20 codex high #1).
         //    `permissionTag` strips the generation (`#…`), so it has **the same tag as a different generation
         //    of the approval currently waiting**. Closing it when refused (= it was a stale mark)
@@ -298,6 +300,10 @@ export function Permissions({
               </span>
             </div>
 
+            {/* ★★ What the phone cannot do for this one, said **before** pressing (2026-12-27: Allow was pressed, the
+                CLI dropped it, and the card was gone while the PC still waited) */}
+            {pcNote(p) ? <p class="notice warn">{pcNote(p)}</p> : null}
+
             {/* ★★ Approvals that cannot be answered with "yes/no" (§9.11).
                 Show the options and **send what was chosen**. Sending only "Allow" makes
                 the CLI discard an allow without updatedInput, and the PC keeps waiting */}
@@ -420,13 +426,17 @@ export function Permissions({
                     {t('これで答える', 'Submit answer')}
                   </button>
                 ) : null
-              ) : (
+              ) : p.needsPc === 'always' && !p.signInHere ? null : (
                 <button
                   class="permok"
                   disabled={busy === p.key}
                   onClick={() => (p.detailClipped ? setClippedAsk(p) : void answer(p, 'allow'))}
                 >
-                  {p.interaction?.kind === 'plan' ? t('このプランで進める', 'Go with this plan') : t('許可', 'Allow')}
+                  {p.interaction?.kind === 'plan'
+                    ? t('このプランで進める', 'Go with this plan')
+                    : p.signInHere
+                      ? t('サインインを許可', 'Allow sign-in')
+                      : t('許可', 'Allow')}
                 </button>
               )}
               <button
@@ -454,11 +464,18 @@ export function Permissions({
           only stops at the `◯ code-review` line and never shows in the main REPL).
           Writing "it is also shown on the PC" there would **be a lie and misdirect where to answer**. */}
       <p class="notice small">
-        {items.some((p) => p.agentType || p.subagent)
+        {items.some((p) => p.needsPc && (p.agentType || p.subagent))
+          ? t(
+              'バックグラウンドのエージェントからの要求は、PCの画面に出ないことがあります。',
+              'Requests from background agents may not appear on the PC screen.',
+            )
+          : items.some((p) => p.agentType || p.subagent)
           ? t(
               'バックグラウンドのエージェントからの要求は、PCの画面に出ないことがあります（ここで答えるのが確実です）。',
               'Requests from background agents may not appear on the PC screen (answering here is the sure way).',
             )
+          : items.some((p) => p.needsPc)
+          ? t('PCの画面にも同じ確認が出ています。', 'The same prompt is also shown on the PC screen.')
           : t(
               'PCの画面にも同じ確認が出ています。どちらで答えても構いません。',
               'The same prompt is also shown on the PC screen. You can answer in either place.',

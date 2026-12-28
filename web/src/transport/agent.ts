@@ -23,6 +23,7 @@ import type {
   PairResult,
   RevokeResult,
   PermissionRequest,
+  SignInLink,
   PushStatus,
   UsageLimit,
   UsageLimitResult,
@@ -86,6 +87,7 @@ export class AgentTransport implements Transport {
     pendingTags?: string[]
     at?: string
     autoApprove?: { id: string; until: string; tool?: 'codex' | 'agy' }[]
+    signIns?: SignInLink[]
   }> {
     const body = await this.get<{
       permissions: PermissionRequest[]
@@ -93,6 +95,7 @@ export class AgentTransport implements Transport {
       pendingTags?: unknown
       at?: unknown
       autoApprove?: unknown
+      signIns?: SignInLink[]
     }>('/permissions')
     // ⚠️⚠️ **Dropping these here silently breaks notification cleanup** (codex medium #5, 2026-08-20).
     //    `pendingTags` (superset) wasn't passed through while only `main.tsx` was fixed, so
@@ -106,6 +109,7 @@ export class AgentTransport implements Transport {
         ? body.pendingTags.filter((t): t is string => typeof t === 'string')
         : undefined,
       at: typeof body.at === 'string' ? body.at : undefined,
+      signIns: Array.isArray(body.signIns) ? body.signIns : [],
       // ★★ Auto-approve markers. ⚠️ **Dropping these here means, for sessions without a transcript,
       //    "on, but neither the banner nor the off button shows"** (the same hole as `pendingTags` on 2026-08-20)
       autoApprove: Array.isArray(body.autoApprove)
@@ -126,6 +130,10 @@ export class AgentTransport implements Transport {
     }
   }
 
+  finishSignIn(key: string, url: string): Promise<{ ok: boolean; reason?: string; unsure?: true }> {
+    return this.post<{ ok: boolean; reason?: string; unsure?: true }>('/permission/sign-in', { key, url })
+  }
+
   answerPermission(
     key: string,
     behavior: 'allow' | 'deny',
@@ -133,16 +141,18 @@ export class AgentTransport implements Transport {
     feedback?: string,
     notes?: Record<string, string>,
     skip?: true,
-  ): Promise<{ ok: boolean; reason?: string; at?: string }> {
+    signIn?: true,
+  ): Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }> {
     // ⚠️ The usual wait: a longer one kept a relay line open past another request's timeout, and that request then ran
     //    after the phone said it failed (codex review / the agent answers an agy question within `AGY_DELIVERY_WAIT_MS`)
-    return this.post<{ ok: boolean; reason?: string; at?: string }>('/permission/answer', {
+    return this.post<{ ok: boolean; reason?: string; at?: string; unsure?: true }>('/permission/answer', {
       key,
       behavior,
       ...(answers ? { answers } : {}),
       ...(feedback ? { feedback } : {}),
       ...(notes ? { notes } : {}),
       ...(skip ? { skip } : {}),
+      ...(signIn ? { signIn } : {}),
     })
   }
 

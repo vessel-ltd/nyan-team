@@ -188,6 +188,17 @@ const autoApprove = Array.isArray(body.autoApprove) ? body.autoApprove : []
 const isAgyGrant = (a) => String(a?.id ?? '').startsWith('agy-')
 const lasting = autoApprove.filter((a) => !isAgyGrant(a))
 const agyGrants = autoApprove.filter(isAgyGrant)
+// ★ An MCP sign-in being done on the phone (`signIns`): no reason to block a restart (the PC goes on), but the phone's card
+//   goes away with the agent, and the person would come back with an address they cannot hand over
+const signIns = Array.isArray(body.signIns) ? body.signIns.length : 0
+if (signIns > 0) {
+  console.log(
+    t(
+      `⚠️ スマホでサインイン中の MCP ${signIns} 件（再起動するとスマホからは続けられません。PC では続けられます）`,
+      `⚠️ MCP sign-ins open on the phone: ${signIns} (after a restart they can only be finished on the PC)`,
+    ),
+  )
+}
 if (lasting.length > 0) {
   console.log(
     t(

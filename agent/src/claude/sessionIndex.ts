@@ -442,18 +442,49 @@ export async function liveClaudeProcess(
   sessionId: string,
   aliveProcStart: (pid: number) => string | null | undefined = aliveProcStartFreshSync,
 ): Promise<{ pid: number; procStart: string } | undefined> {
-  let best: { pid: number; procStart: string; startedAt: number } | undefined
+  const all = await liveClaudeProcesses(dirs, sessionId, aliveProcStart)
+  const best = all.reduce<(typeof all)[number] | undefined>((a, b) => (!a || b.startedAt >= a.startedAt ? b : a), undefined)
+  return best && { pid: best.pid, procStart: best.procStart }
+}
+
+/**
+ * ★ The one process that has this session; undefined when two have it (open in two windows), or when that cannot be told
+ *   (an unreadable index file of a pid that lives, or an unreadable directory). For what must not reach the other window.
+ */
+export async function soleClaudeProcess(
+  dirs: ConfigDir[],
+  sessionId: string,
+  aliveProcStart: (pid: number) => string | null | undefined = aliveProcStartFreshSync,
+): Promise<{ pid: number; procStart: string } | undefined> {
+  let unsure = false
+  const all = await liveClaudeProcesses(dirs, sessionId, aliveProcStart, () => (unsure = true))
+  const [one] = all
+  return one && all.length === 1 && !unsure ? { pid: one.pid, procStart: one.procStart } : undefined
+}
+
+/** Every live process with this session id. Same rules as above (`onUnread`: one may be missing) */
+async function liveClaudeProcesses(
+  dirs: ConfigDir[],
+  sessionId: string,
+  aliveProcStart: (pid: number) => string | null | undefined,
+  onUnread?: () => void,
+): Promise<{ pid: number; procStart: string; startedAt: number }[]> {
+  const found = new Map<number, { pid: number; procStart: string; startedAt: number }>()
   for (const dir of dirs) {
     const read = await readIndexEntriesDetailed(dir)
+    if (onUnread && read && (read.skipped > read.skippedPids.length || read.skippedPids.some((pid) => aliveProcStart(pid) !== null))) onUnread()
     for (const e of read?.entries ?? []) {
       if (e.sessionId !== sessionId) continue
       const actual = aliveProcStart(e.pid)
+      // (alive, or not known to be gone, and whose it is cannot be told)
+      if (actual === undefined || (actual !== null && e.procStart === undefined)) onUnread?.()
       if (typeof actual !== 'string') continue
       // ⚠️ An entry without its start time is not bound (round 2: its pid may be reused by an unrelated process that
       //    would then carry the grant into a later resume). The CLI writes it (measured on Linux and mac)
       if (e.procStart === undefined || !sameProcStart(actual, e.procStart)) continue
-      if (!best || (e.startedAt ?? 0) >= best.startedAt) best = { pid: e.pid, procStart: actual, startedAt: e.startedAt ?? 0 }
+      const at = e.startedAt ?? 0
+      if ((found.get(e.pid)?.startedAt ?? -1) <= at) found.set(e.pid, { pid: e.pid, procStart: actual, startedAt: at })
     }
   }
-  return best && { pid: best.pid, procStart: best.procStart }
+  return [...found.values()]
 }

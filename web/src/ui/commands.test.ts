@@ -226,6 +226,7 @@ test('★★★ the auto-approve confirmation says concretely what passes automa
   assert.ok(autoApproveLongLabel().includes('24時間'), `the 24-hour button does not state its length: ${autoApproveLongLabel()}`)
   // ★ Also say what still stops (choices, plans) (= do not suggest everything passes)
   assert.ok(/選択肢|プラン/.test(ui.body), `does not say what still stops: ${ui.body}`)
+  assert.match(ui.body, /MCP/, 'approvals that need a person at the PC stop too (`needsPc`)')
   // ⚠️ Do not claim what cannot be guaranteed
   for (const banned of ['安全', '大丈夫', '取り消せます', 'いつでも戻せます']) {
     assert.ok(!ui.body.includes(banned), `claims something it cannot guarantee (${banned}): ${ui.body}`)

@@ -17,7 +17,7 @@
 //      "it passes, yet the banner and the off button disappear")
 
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,11 +27,13 @@ import { test } from 'node:test'
 import type { SessionSummary } from '../../../shared/types.ts'
 import { autoApproveFor, resetAutoApprove, setAutoApprove, setAutoApproveProcCheckForTest } from '../autoApprove.ts'
 import { hooksFor, noteHook } from '../claude/hookState.ts'
-import { listPending, resetPending, waitForDecision } from '../permission.ts'
+import { listPending, pendingWithMeta, resetPending, waitForDecision } from '../permission.ts'
 import type { Identity } from '../auth.ts'
 import { HttpError, type Ctx } from '../router.ts'
 import { sessionAutoApprove, setClaudeProcLookupForTest } from './autoApprove.ts'
-import { permissionAnswer, permissionRequest, permissions } from './permission.ts'
+import type { Socket } from 'node:net'
+import { loadConfig } from '../config.ts'
+import { answerPermission, buildPermissionInfo, finishSignIn, permissionAnswer, permissionRequest, permissions } from './permission.ts'
 import { hook } from './hook.ts'
 import { markAutoApprove } from './sessions.ts'
 import { askCodexQuestion } from '../codex/cards.ts'
@@ -451,7 +453,7 @@ test('a Codex card refuses a denial that carries a reason (it has nowhere to go)
   assert.equal(listPending().length, 1, 'the card is still there')
   const plain = await permissionAnswer(bodyCtx('http://agent/permission/answer', {}, { key: 'codex:abc#1', behavior: 'deny' }, PHONE_A))
   assert.equal(plain.ok, true)
-  assert.deepEqual(await waiting, { behavior: 'deny' })
+  assert.deepEqual(await waiting, { behavior: 'deny', fromPhone: true })
 })
 
 test('★ the list marks Codex rows too (a Codex approval passes while the entry is on, so the row must show it)', async () => {
@@ -641,4 +643,300 @@ test('★★ "on" for a Claude session whose process cannot be found is refused 
   setClaudeProcLookupForTest(async () => undefined)
   await assert.rejects(toggle(PHONE_A, true), (e: unknown) => e instanceof HttpError && e.status === 409)
   assert.equal(autoApproveFor(SESSION), undefined)
+})
+
+// ── ★★ Approvals the CLI wants a person at the PC for (2026-12-27 / `needsPcOf`)
+
+const mcpPayload = (tool: string, suggestions?: unknown) => ({
+  ...bashPayload,
+  tool_name: tool,
+  tool_input: { a: '1' },
+  ...(suggestions === undefined ? {} : { permission_suggestions: suggestions }),
+})
+const answerWith = (body: Record<string, unknown>) =>
+  permissionAnswer(bodyCtx('http://agent/permission/answer', {}, { key: listPending()[0]!.key, ...body }, PHONE_A))
+
+test('★★★ an MCP sign-in: allow is refused with where to answer, the card stays, deny goes through', async (t) => {
+  await withState(t)
+  const wait = permissionRequest(hookCtx(mcpPayload('mcp__rig__complete_authentication', [])).ctx)
+  await waitPending(1)
+  assert.equal(listPending()[0]!.needsPc, 'always')
+  const r = await answerWith({ behavior: 'allow' })
+  assert.equal(r.ok, false)
+  assert.match(r.reason ?? '', /PC/)
+  assert.equal(listPending().length, 1, 'the card must stay: the PC is still waiting')
+  assert.equal((await answerWith({ behavior: 'deny' })).ok, true)
+  assert.equal(((await settled(wait)) as { hookSpecificOutput: { decision: { behavior: string } } }).hookSpecificOutput.decision.behavior, 'deny')
+})
+
+test('★★ a tool that only looks like it keeps its allow; an ordinary MCP tool has no mark', async (t) => {
+  await withState(t)
+  const wait = permissionRequest(hookCtx(mcpPayload('mcp__rig__needsui', [])).ctx)
+  await waitPending(1)
+  assert.equal(listPending()[0]!.needsPc, 'likely')
+  assert.equal((await answerWith({ behavior: 'allow' })).ok, true)
+  await settled(wait)
+  const plain = permissionRequest(hookCtx(mcpPayload('mcp__rig__ping')).ctx)
+  await waitPending(1)
+  assert.equal(listPending()[0]!.needsPc, undefined)
+  assert.equal((await answerWith({ behavior: 'allow' })).ok, true)
+  await settled(plain)
+})
+
+test('★★★ auto-approve raises the card for them instead of a silent stop', async (t) => {
+  await withState(t)
+  await setAutoApprove(SESSION, true, Date.now(), '3h', undefined, undefined, undefined, undefined, RUNNING)
+  const wait = permissionRequest(hookCtx(mcpPayload('mcp__rig__complete_authentication', [])).ctx)
+  await waitPending(1)
+  await answerWith({ behavior: 'deny' })
+  await settled(wait)
+  // ★ Control: an ordinary MCP tool still passes by itself
+  await settled(permissionRequest(hookCtx(mcpPayload('mcp__rig__ping')).ctx))
+})
+
+test('★★ a background agent\'s sign-in: the refusal does not promise a prompt on the PC', async (t) => {
+  await withState(t)
+  const payload = { ...mcpPayload('mcp__rig__complete_authentication', []), agent_id: 'a1', agent_type: 'general-purpose' }
+  const wait = permissionRequest(hookCtx(payload).ctx)
+  // ★ Its card is quiet for the first seconds (`QUIET_MS`), so it is not in `listPending` yet
+  for (let i = 0; i < 400 && pendingWithMeta().length === 0; i++) await new Promise((r) => setTimeout(r, 5))
+  const key = pendingWithMeta()[0]!.info.key
+  const send = (behavior: string) => permissionAnswer(bodyCtx('http://agent/permission/answer', {}, { key, behavior }, PHONE_A))
+  const r = await send('allow')
+  assert.equal(r.ok, false)
+  assert.match(r.reason ?? '', /拒否すると|deny it/)
+  assert.equal((await send('deny')).ok, true)
+  await settled(wait)
+})
+
+/** A sign-in card with a real address in it */
+async function signInCard(): Promise<{ wait: Promise<unknown>; key: string }> {
+  const payload = { ...mcpPayload('mcp__rig__complete_authentication', []), tool_input: { callback_url: 'http://localhost:5123/callback?code=c0de&state=s' } }
+  const wait = permissionRequest(hookCtx(payload).ctx)
+  await waitPending(1)
+  return { wait, key: listPending()[0]!.key }
+}
+const claude = (status: number | undefined, opened: string[] = []) => ({
+  proc: async () => ({ pid: 1 }),
+  connect: async () => ({ destroy: () => undefined }) as unknown as Socket,
+  listens: async () => true,
+  open: async (_: Socket, cb: { path: string }) => {
+    opened.push(cb.path)
+    return status
+  },
+})
+
+test('★★ signInHere: only a certain sign-in with the right kind of address', () => {
+  const build = (suggestions: unknown, callback_url: string) =>
+    buildPermissionInfo({ ...mcpPayload('mcp__rig__complete_authentication', []), permission_suggestions: suggestions, tool_input: { callback_url } } as never)
+  const good = 'http://localhost:5123/callback?code=c&state=s'
+  assert.equal(build([], good).signInHere, true)
+  // ⚠️ Another address: the card must keep saying "on the PC", not offer a button that cannot work
+  assert.equal(build([], 'http://localhost:5123/admin?code=c&state=s').signInHere, undefined)
+  // ⚠️ Not certain (`likely`: may be a server's own tool of that name): its plain "Allow" stays the only one
+  const likely = build(undefined, good)
+  assert.equal(likely.needsPc, 'likely')
+  assert.equal(likely.signInHere, undefined)
+})
+
+test('★★★ "finish signing in": handed over once, then the waiting call is closed with a note', async (t) => {
+  await withState(t)
+  const { wait, key } = await signInCard()
+  assert.equal(listPending()[0]!.signInHere, true)
+  // ⚠️ A bare allow (an older PWA: it never showed the warning) is still refused
+  assert.equal((await answerWith({ behavior: 'allow' })).ok, false)
+  const opened: string[] = []
+  const press = () => finishSignIn({ key, behavior: 'allow', signIn: true }, 'device:x', claude(200, opened))
+  const [a, b] = await Promise.all([press(), press()])
+  assert.deepEqual([a.ok, b.ok], [true, false], 'a second press does not open it again')
+  assert.deepEqual(opened, ['/callback?code=c0de&state=s'])
+  const d = ((await settled(wait)) as { hookSpecificOutput: { decision: { behavior: string; message?: string } } }).hookSpecificOutput.decision
+  assert.equal(d.behavior, 'deny')
+  assert.match(d.message ?? '', /Not a refusal/)
+  assert.doesNotMatch(d.message ?? '', /c0de/)
+  assert.equal((await press()).ok, false, 'gone')
+  assert.equal(opened.length, 1)
+})
+
+test('★★ "finish signing in" that does not go through keeps the card, and can be pressed again', async (t) => {
+  await withState(t)
+  const { wait, key } = await signInCard()
+  const body = { key, behavior: 'allow', signIn: true }
+  for (const deps of [claude(400), claude(undefined), { ...claude(200), proc: async () => undefined }]) {
+    const r = await finishSignIn(body, 'device:x', deps)
+    assert.equal(r.ok, false)
+    assert.ok(r.reason)
+    assert.equal(r.unsure, deps.open && (await deps.open({} as Socket, { path: '' })) === undefined ? true : undefined)
+    assert.equal(listPending().length, 1)
+  }
+  assert.equal((await finishSignIn(body, 'device:x', claude(200))).ok, true)
+  await settled(wait)
+})
+
+test('★★★ a deny while the sign-in is on its way is not "ok"; a deny never starts one', async (t) => {
+  await withState(t)
+  const { wait, key } = await signInCard()
+  const opened: string[] = []
+  await assert.rejects(finishSignIn({ key, behavior: 'deny', signIn: true }, 'device:x', claude(200, opened)))
+  assert.deepEqual(opened, [])
+  assert.equal(listPending().length, 1)
+  let denied: { ok: boolean } | undefined
+  const deps = { ...claude(200), open: async () => ((denied = await answerWith({ behavior: 'deny' })), 200) }
+  assert.equal((await finishSignIn({ key, behavior: 'allow', signIn: true }, 'device:x', deps)).ok, true)
+  assert.equal(denied?.ok, false, 'the second phone must not read "denied"')
+  const d = ((await settled(wait)) as { hookSpecificOutput: { decision: { message?: string } } }).hookSpecificOutput.decision
+  assert.match(d.message ?? '', /Not a refusal/)
+})
+
+/** A sign-in card with its transcript. `answered` writes what the PC's answer leaves there (⚠️ the hook stays open) */
+async function signInOnDisk(dir: string): Promise<{ wait: Promise<unknown>; key: string; answered: () => Promise<void> }> {
+  const folder = join(dir, '.claude-r', 'projects', '-x')
+  await mkdir(folder, { recursive: true })
+  const file = join(folder, `${SESSION}.jsonl`)
+  const tool_input = { callback_url: 'http://localhost:5123/callback?code=c0de&state=s' }
+  const name = 'mcp__rig__complete_authentication'
+  const line = (type: string, block: unknown) =>
+    JSON.stringify({ type, timestamp: new Date(Date.now() + 1000).toISOString(), message: { content: [block] } }) + '\n'
+  const use = line('assistant', { type: 'tool_use', id: 'c1', name, input: tool_input })
+  await writeFile(file, use)
+  const wait = permissionRequest(hookCtx({ ...mcpPayload(name, []), tool_input, transcript_path: file }).ctx)
+  await waitPending(1)
+  return {
+    wait,
+    key: listPending()[0]!.key,
+    answered: () => writeFile(file, use + line('user', { type: 'tool_result', tool_use_id: 'c1', content: 'no', is_error: true })),
+  }
+}
+
+test('★★★ answered on the PC while we look (the hook still open): nothing is sent', async (t) => {
+  const c = await signInOnDisk(await withState(t))
+  const opened: string[] = []
+  const deps = { ...claude(200, opened), listens: async () => (await c.answered(), true) }
+  const r = await finishSignIn({ key: c.key, behavior: 'allow', signIn: true }, 'device:x', deps)
+  assert.equal(r.ok, false)
+  assert.deepEqual(opened, [])
+  assert.deepEqual(await settled(c.wait), {})
+})
+
+test('★★ answered on the PC before the press: told so at once', async (t) => {
+  const c = await signInOnDisk(await withState(t))
+  await c.answered()
+  // ⚠️ No config is loaded here: reaching the look-up of the process would throw
+  const r = await answerWith({ behavior: 'allow', signIn: true })
+  assert.equal(r.ok, false)
+  assert.match(r.reason ?? '', /対応済み|already handled/)
+  assert.deepEqual(await settled(c.wait), {})
+})
+
+test('★★★ signIn on any other card is refused, never an allow', async (t) => {
+  await withState(t)
+  const wait = permissionRequest(hookCtx(mcpPayload('mcp__rig__ping')).ctx)
+  await waitPending(1)
+  assert.equal(listPending()[0]!.signInHere, undefined)
+  await assert.rejects(answerWith({ behavior: 'allow', signIn: true }))
+  assert.equal(listPending().length, 1)
+  assert.equal((await answerWith({ behavior: 'deny' })).ok, true)
+  await settled(wait)
+  // ⚠️ With a real address too: an ordinary tool, and one that is only likely a sign-in
+  const tool_input = { callback_url: 'http://localhost:5123/callback?code=c&state=s' }
+  for (const p of [
+    { ...mcpPayload('mcp__rig__ping'), tool_input },
+    { ...mcpPayload('mcp__rig__complete_authentication', []), permission_suggestions: undefined, tool_input },
+  ]) {
+    const w = permissionRequest(hookCtx(p).ctx)
+    await waitPending(1)
+    const opened: string[] = []
+    await assert.rejects(finishSignIn({ key: listPending()[0]!.key, behavior: 'allow', signIn: true }, 'device:x', claude(200, opened)))
+    assert.deepEqual(opened, [])
+    assert.equal((await answerWith({ behavior: 'deny' })).ok, true)
+    await settled(w)
+  }
+})
+
+test('★★ the phone\'s press reaches finishSignIn (nobody listens there in a test: refused, the card stays)', async (t) => {
+  await withState(t)
+  await loadConfig() // (the real lookup of the session's process; the state directory is the test's own)
+  const { wait } = await signInCard()
+  const r = await answerWith({ behavior: 'allow', signIn: true })
+  assert.equal(r.ok, false)
+  assert.match(r.reason ?? '', /確認できません|Could not see/)
+  assert.equal((await answerWith({ behavior: 'deny' })).ok, true)
+  await settled(wait)
+})
+
+/** A transcript with one MCP call waiting, and the sign-in question the CLI asks about it */
+async function signInCase(dir: string): Promise<{ payload: Record<string, unknown>; question: string; finish: () => Promise<void> }> {
+  const folder = join(dir, '.claude-r', 'projects', '-x')
+  const file = join(folder, `${SESSION}.jsonl`)
+  await mkdir(folder, { recursive: true })
+  const line = (type: string, ms: number, block: unknown) =>
+    JSON.stringify({ type, timestamp: new Date(Date.now() + ms).toISOString(), message: { content: [block] } }) + '\n'
+  const use = line('assistant', -1000, { type: 'tool_use', id: 'm1', name: 'mcp__rig__x', input: {} })
+  await writeFile(file, use)
+  const question = 'MCP server "rig" needs you to sign in to use this tool. Sign in now?'
+  return {
+    question,
+    payload: {
+      ...bashPayload,
+      transcript_path: file,
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question, multiSelect: false, options: [{ label: 'Not now' }, { label: 'Sign in with browser' }] }], metadata: { source: 'mcp_step_up_reauth' } },
+    },
+    finish: () => writeFile(file, use + line('user', 1000, { type: 'tool_result', tool_use_id: 'm1', content: 'ok' })),
+  }
+}
+
+test('★★★ a sign-in question already settled on the PC: a late press is told so, not "ok"', async (t) => {
+  const c = await signInCase(await withState(t))
+  const wait = permissionRequest(hookCtx(c.payload).ctx)
+  await waitPending(1)
+  assert.equal(listPending()[0]!.signInOnPc, true)
+  await c.finish()
+  const r = await answerWith({ behavior: 'allow', answers: { [c.question]: ['Sign in with browser'] } })
+  assert.equal(r.ok, false, 'pressed after it was over: must not read as answered')
+  assert.deepEqual(await settled(wait), {})
+})
+
+test('★★★ a sign-in question settled on the PC goes by itself (nobody asks for the list)', async (t) => {
+  const c = await signInCase(await withState(t))
+  const wait = permissionRequest(hookCtx(c.payload).ctx)
+  await waitPending(1)
+  await c.finish()
+  assert.deepEqual(await settled(wait, 8000), {}) // one round of `SIGN_IN_WATCH_MS`
+})
+
+test('★★★ the link is looked for only after "Sign in with browser" was chosen on the phone, in the CLI\'s own question', async (t) => {
+  await withState(t)
+  await loadConfig()
+  const question = 'MCP server "rig" needs you to sign in to use this tool. Sign in now?'
+  const ask = (metadata: unknown) => ({
+    ...mcpPayload('AskUserQuestion'),
+    tool_input: { questions: [{ question, header: 'MCP', multiSelect: false, options: [{ label: 'Not now', description: '' }, { label: 'Sign in with browser', description: '' }] }], metadata },
+  })
+  const cli = { source: 'mcp_step_up_reauth' }
+  const seen = { pane: { pid: 7, procStart: 'S', socketPath: '/s' }, old: 'https://earlier.example/' }
+  const allow = (label: string) => ({ behavior: 'allow', answers: { [question]: [label] } })
+  for (const [name, metadata, readable, reply, want] of [
+    ['chosen', cli, true, allow('Sign in with browser'), true],
+    ["chosen by a team's leader", cli, true, allow('Sign in with browser'), false],
+    ['not now', cli, true, allow('Not now'), false],
+    ['denied', cli, true, { behavior: 'deny' }, false],
+    ['the screen cannot be read', cli, false, allow('Sign in with browser'), false],
+    ['a question of the model with the same words', { source: 'x' }, true, allow('Sign in with browser'), false],
+  ] as const) {
+    const watched: unknown[] = []
+    const wait = permissionRequest(hookCtx(ask(metadata)).ctx, {
+      look: async () => (readable ? seen : undefined),
+      watch: async (...a: unknown[]) => void watched.push(a),
+    })
+    await waitPending(1)
+    await new Promise((r) => setTimeout(r, 5))
+    assert.equal(listPending()[0]!.signInLink, metadata === cli && readable ? true : undefined, name)
+    const r = name.includes('leader') ? answerPermission({ key: listPending()[0]!.key, ...reply }, 'team:x') : await answerWith(reply)
+    assert.equal(r.ok, true, name)
+    await settled(wait)
+    await new Promise((r) => setTimeout(r, 5))
+    // ★ with what was seen when the question came (whose it is, and the earlier link)
+    assert.deepEqual(watched, want ? [[SESSION, 'rig', seen]] : [], name)
+  }
 })

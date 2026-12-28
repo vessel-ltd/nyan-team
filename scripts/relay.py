@@ -243,7 +243,8 @@ class PasteWatch:
 
 
 class Screen:
-    """★★ What the child shows, rebuilt from its output (2026-11-21 / docs/AGY.md §14) — for agy only.
+    """★★ What the child shows, rebuilt from its output (2026-11-21 / docs/AGY.md §14) — kept for agy.
+    (Claude's is put together by the agent, from the bytes its relay keeps: `Tail`, `print_screen`.)
 
     The agent asks for it before typing an answer into an agy question (`SCREEN_REQUEST`): which question is open, how far
     a batch went, which options are ticked, where the cursor is, a subagent's banner, a subagent's view. Without it those
@@ -601,7 +602,74 @@ class Screen:
                 self._put(ch)
 
 
-# ★ The first byte of a connection that asks for the screen (`Screen`, agy only / docs/AGY.md §14): answered with the
+# ★ How much of Claude's latest output is handed out (`Tail`). Measured on 2.1.358 at 60–200 columns: 16 KB rebuilt the
+#   whole screen right after the sign-in link was drawn; the rest is room for what is drawn until the agent looks.
+TAIL_BYTES = 64 * 1024
+
+
+class Tail:
+    """★★ The latest output of a Claude, kept as it came (2026-12-28 / ARCHITECTURE §9.9.1).
+
+    For one thing: the sign-in link of an MCP server, which Claude Code shows on the PC's screen only.
+    ⚠️⚠️ This is the user's daily path ⇒ **nothing is parsed here**: bytes are added to a buffer, and handed out as they are
+       when the agent asks. The agent puts the screen together in a process of its own (`relay.py --screen`): doing it
+       here held the terminal for 40 ms each time (codex review, blocker).
+    Written nowhere; answered only over the 0600 socket (same user).
+    """
+
+    def __init__(self, rows: int, cols: int) -> None:
+        self.rows, self.cols = rows, cols
+        self.buf = bytearray()
+
+    def safe_feed(self, data: bytes) -> None:
+        try:
+            self.buf += data
+            # (cut only now and then: cutting on every chunk would move the whole buffer each time)
+            if len(self.buf) > 2 * TAIL_BYTES:
+                del self.buf[:-TAIL_BYTES]
+        except Exception:  # noqa: BLE001
+            self.buf = bytearray()
+
+    def safe_resize(self, rows: int, cols: int) -> None:
+        # ★ What was drawn for another size cannot be put together with what follows (Claude redraws after a resize)
+        self.rows, self.cols = rows, cols
+        self.buf = bytearray()
+
+    def answer(self) -> bytes:
+        """`<rows> <cols> <length>\\n`, then the bytes (the length tells the agent when it did not get them all)"""
+        data = bytes(self.buf[-TAIL_BYTES:])
+        return b"%d %d %d\n" % (self.rows, self.cols, len(data)) + data
+
+
+def send_tail(conn: socket.socket, data: bytes) -> None:
+    """⚠️ One write that never waits: what does not fit is dropped (the agent sees it is short and asks again)"""
+    try:
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * TAIL_BYTES)
+        conn.setblocking(False)
+        conn.send(data)
+    except OSError:
+        pass
+
+
+def print_screen(rows: str, cols: str) -> int:
+    """`relay.py --screen <rows> <cols>`: the screen those bytes (stdin) draw. For the agent only; no terminal, no child"""
+    s = Screen(max(1, min(int(rows), 1000)), max(1, min(int(cols), 1000)))
+    s.safe_feed(sys.stdin.buffer.read(4 * TAIL_BYTES))
+    sys.stdout.buffer.write(s.text().encode("utf-8"))
+    return 0
+
+
+def viewer_for(cmd0: str, rows: int, cols: int):
+    """What this relay can show of its child: agy = its screen, claude = its latest output, anything else = nothing"""
+    name = os.path.basename(cmd0)
+    if name == "agy":
+        return Screen(rows, cols)
+    if name == "claude":
+        return Tail(rows, cols)
+    return None
+
+
+# ★ The first byte of a connection that asks for the screen (`viewer_for` / docs/AGY.md §14): answered with the
 #   screen's text, then closed. Never typed. A control character no keystroke connection starts with (the agent drops
 #   control characters from text; its fixed keys are ESC, Ctrl-U, Ctrl-K, digits, arrows and Enter).
 SCREEN_REQUEST = b"\x02"
@@ -709,8 +777,9 @@ def note_paste(reg_path: str | None, mode: bool) -> bool:
         return False
 
 
-def register(child_pid: int, sock_path: str, screen: bool = False) -> str | None:
+def register(child_pid: int, sock_path: str, screen: bool = False, tail: bool = False) -> str | None:
     """Register ourselves. ⚠️ Temp file → rename (never let a half-written file be read / §8.3).
+    ★ `tail`: …and answers it with Claude's latest output (`Tail`), not with a screen.
     ★ `screen`: this relay answers `SCREEN_REQUEST` (an older one would type the byte: the agent asks only when it says so)"""
     d = os.path.join(state_dir(), "panes")
     try:
@@ -723,6 +792,7 @@ def register(child_pid: int, sock_path: str, screen: bool = False) -> str | None
             "socket": sock_path,
             "startedAt": int(time.time() * 1000),
             **({"screen": True} if screen else {}),
+            **({"tail": True} if tail else {}),
         }
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(json.dumps(body))
@@ -1036,12 +1106,12 @@ def main() -> int:
         #    ⚠️ With `claude &` (background start), `setraw` is **stopped by SIGTTOU**.
         #       Registering first leaves "visible as a keystroke target but not a single byte arrives", and
         #       the agent falsely logs "sent as keystrokes" (measured).
-        # ★ The screen, for agy only (docs/AGY.md §14): never for Claude (no cost, nothing kept)
-        view = None
-        if os.path.basename(cmd[0]) == "agy":
-            # (a size not known yet: the usual one, fitted when the terminal tells)
-            view = Screen(*(winsize_of(get_winsize(STDOUT)) or (24, 80)))
-        reg_path = register(pid, sock_path, view is not None)
+        # ★ What the agent may ask to see (docs/AGY.md §14 / `Tail` for Claude)
+        #   (a size not known yet: the usual one, fitted when the terminal tells)
+        view = viewer_for(cmd[0], *(winsize_of(get_winsize(STDOUT)) or (24, 80)))
+        #   ⚠️ Not with a socket path of one's own choice: another relay, an older one, may listen there by the time the
+        #      agent asks, and would type the request
+        reg_path = register(pid, sock_path, isinstance(view, Screen), isinstance(view, Tail) and not args.sock)
         if reg_path:
             global _REJECT_PATH
             _REJECT_PATH = rejected_path_for(reg_path)
@@ -1160,6 +1230,14 @@ def main() -> int:
                         state, out, hold = gate_chunk(gates.get(conn), chunk, view is not None)
                         gates[conn] = state
                         if state == "screen":
+                            if isinstance(view, Tail):
+                                # ⚠️ Only what is already here (no reading, no waiting: this is Claude's daily path)
+                                quiet = time.monotonic() - resized_at >= SCREEN_RESIZE_QUIET_S
+                                send_tail(conn, view.answer() if quiet else b"")
+                                gates.pop(conn, None)
+                                conns.remove(conn)
+                                conn.close()
+                                continue
                             # ★ Answer with the screen as of now: first everything the child already wrote (⚠️ not while
                             #   the terminal is backed up: then the screen may be a little behind)
                             while view is not None and len(to_screen) < max_buf:
@@ -1352,4 +1430,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--screen":
+        sys.exit(print_screen(sys.argv[2], sys.argv[3]))
     sys.exit(main())

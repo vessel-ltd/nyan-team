@@ -393,7 +393,7 @@ test('★★ with an approval card, the landing point is "the boundary between r
   assert.equal(direct, 3, `the number of direct jumps to the bottom changed: ${direct} (allowed is 3: ↓ button, right after sending, live following)`)
   assert.match(
     t,
-    /nearBottom && permissionsRef\.current\.length === 0/,
+    /nearBottom && cardsRef\.current\.length === 0/,
     'live following ignores the card and jumps to the bottom',
   )
   // ★ Card appearance is judged by position (`atBottomRef` becomes false by our own scroll / same review, medium #1)
@@ -401,7 +401,7 @@ test('★★ with an approval card, the landing point is "the boundary between r
   // ★ Only pull when added (don't pull back when answering reduces it / codex medium #1)
   assert.match(t, /if \(added === 0\) return/, 'no "only when added" condition')
   // ★ The signal shows on "card not visible" (`!atBottom` makes it disappear after sending / codex medium #2)
-  assert.match(t, /const permBelow = needsPermSignal\(area, permissions\.length\)/, 'the signal condition is not delegated to a pure function')
+  assert.match(t, /const permBelow = needsPermSignal\(area, cardKeys\.length\)/, 'the signal condition is not delegated to a pure function')
   // ★★ The decision measures **the card itself** (not the end of the page / codex round 3, medium #2)
   assert.match(t, /ref=\{permsRef\}/, 'no box to measure the approval card')
   assert.match(t, /permArea\(permBox\?\.top, permBox\?\.bottom, usable\.top, usable\.bottom\)/, 'the signal decision doesn\'t use measured values')
@@ -454,14 +454,14 @@ test('★★ with an approval card, the landing point is "the boundary between r
   assert.match(t, /window\.innerHeight,?\s*\)/, 'the screen height is not passed')
   assert.doesNotMatch(t, /if \(!atBottomRef\.current\) return/, 'uses a check that becomes false by our own scroll')
   // ★ Instead of showing the 2nd+ cards by scrolling, make them noticeable by count (same review, medium #1)
-  assert.match(t, /permissions\.length > 1 \? (?:t\()?`（\$\{permissions\.length\}件）`/, 'the approval count is not shown')
+  assert.match(t, /cardKeys\.length > 1 \? (?:t\()?`（\$\{cardKeys\.length\}件）`/, 'the approval count is not shown')
 
   // ⚠️⚠️ ★ **Only names and counts were checked, so 4 slip-past mutations remained**
   //    (codex review medium #1, 2026-08-19). Pin the destination, dependencies and ref **concretely**.
   //    ⚠️ "a settleView name exists" and "block: 'center' exists" are weak conditions
   assert.match(
     t,
-    /permissionsRef\.current\.length > 0 \? permTopRef\.current : bottomRef\.current/,
+    /cardsRef\.current\.length > 0 \? permTopRef\.current : bottomRef\.current/,
     'the landing destinations (boundary / bottom) are swapped',
   )
   // ⚠️ Removing the ref makes `permTopRef.current` null and it **silently falls back to the bottom**

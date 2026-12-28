@@ -274,7 +274,7 @@ function validEntry(raw: unknown): Active | undefined {
  *    `toolName` and `interaction`).
  */
 export function shouldAutoApprove(
-  req: Pick<PermissionRequest, 'sessionId' | 'toolName'> & { interaction?: Interaction },
+  req: Pick<PermissionRequest, 'sessionId' | 'toolName' | 'needsPc'> & { interaction?: Interaction },
   now = Date.now(),
 ): boolean {
   // ★ If the state could not be read, it is off (do not fall to the dangerous side). ⚠️ The type keeps us away from entries
@@ -287,6 +287,9 @@ export function shouldAutoApprove(
   if (requiresInteraction(req.toolName)) return false
   // ★ Stop questions with choices and plan approvals (= not "yes/no")
   if (req.interaction) return false
+  // ★★ The CLI drops an allow for these (2026-12-27 / `needsPcOf`): allowing here stopped the session **with no card
+  //    and no notification**. ⇒ Raise the card, `likely` too (a wrong guess costs one tap)
+  if (req.needsPc) return false
   // ⚠️ An "off" on its way (still queued behind another save) already stops it
   if (pendingOff.has(req.sessionId)) return false
   const found = state.active.get(req.sessionId)

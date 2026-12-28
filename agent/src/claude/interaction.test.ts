@@ -4,8 +4,11 @@ import { decisionResponse } from '../permission.ts'
 import {
   buildUpdatedInput,
   describeInteraction,
+  isMcpSignIn,
+  needsPcOf,
   PREVIEW_MAX,
   requiresInteraction,
+  signInToolPrefixes,
 } from './interaction.ts'
 
 // ★★ What these tests protect (2026-08-14 on a real machine → cause confirmed in the CLI 2.1.232 implementation):
@@ -272,4 +275,40 @@ test('★ summarize: questions with options are not rendered as "one-line JSON" 
   const s = summarize('AskUserQuestion', questionInput)
   assert.equal(s, 'どちらにする？ / 含めるもの')
   assert.ok(!s.includes('{'), `must not output JSON: ${s}`)
+})
+
+// ── ★★ MCP approvals the CLI wants a person at the PC for (2026-12-27 / payloads measured on 2.1.358)
+
+const RULES = [{ type: 'addRules', rules: [{ toolName: 'mcp__rig__ping' }], behavior: 'allow', destination: 'localSettings' }]
+
+test('★★★ needsPcOf: which allows the CLI drops', () => {
+  assert.equal(needsPcOf('mcp__rig__complete_authentication', []), 'always')
+  // ★ Under an `ask` rule the key is absent: a server's own tool of that name looks the same, so the button stays
+  assert.equal(needsPcOf('mcp__rig__complete_authentication', undefined), 'likely')
+  assert.equal(needsPcOf('mcp__claude_ai_Plaud__complete_authentication', []), 'always')
+  assert.equal(needsPcOf('mcp__rig__needsui', []), 'likely', 'a tool with requiresUserInteraction')
+  // ⚠️ These allows work: the button and auto-approve must stay as they were
+  assert.equal(needsPcOf('mcp__rig__ping', RULES), undefined, 'an ordinary MCP tool')
+  assert.equal(needsPcOf('mcp__rig__ping', undefined), undefined, 'an ordinary MCP tool under an ask rule')
+  assert.equal(needsPcOf('mcp__rig__complete_authentication', RULES), undefined, 'the CLI offers rules: some other tool')
+  assert.equal(needsPcOf('mcp__rig__complete_authentication_log', undefined), undefined)
+  assert.equal(needsPcOf('Bash', []), undefined, 'only MCP tools were measured')
+})
+
+const signIn = (server: string) => ({
+  questions: [{ question: `MCP server "${server}" needs you to sign in to use this tool. Sign in now?`, options: [{ label: 'Not now' }] }],
+  metadata: { source: 'mcp_step_up_reauth' },
+})
+
+test('★★ isMcpSignIn / signInToolPrefixes: the CLI\'s own sign-in question, and whose tools it is about', () => {
+  assert.equal(isMcpSignIn('AskUserQuestion', signIn('rig')), true)
+  assert.equal(isMcpSignIn('AskUserQuestion', questionInput), false)
+  assert.equal(isMcpSignIn('Bash', signIn('rig')), false)
+  assert.equal(isMcpSignIn('AskUserQuestion', null), false)
+  assert.deepEqual(signInToolPrefixes(signIn('sitenomy-staff-staging')), ['mcp__sitenomy-staff-staging__'])
+  assert.deepEqual(signInToolPrefixes(signIn('claude.ai Vikunja MCP')), ['mcp__claude_ai_Vikunja_MCP__'])
+  assert.deepEqual(signInToolPrefixes(signIn('a (b)')), ['mcp__a__b___', 'mcp__a_b__'], 'both forms')
+  // ⚠️ Unknown wording ⇒ nothing to go by
+  assert.deepEqual(signInToolPrefixes({ questions: [{ question: 'Sign in to rig?' }] }), [])
+  assert.deepEqual(signInToolPrefixes(undefined), [])
 })

@@ -1567,6 +1567,7 @@ const REFUSAL_TEXT: Record<string, () => string> = {
   expired: () => t('承認を任される期限が切れています（人が答えます）', 'The time to answer approvals is over (the human answers).'),
   'before-grant': () => t('任される前から待っていた承認です（人が答えます）', 'This approval was waiting before the grant (the human answers).'),
   plan: () => t('計画の承認は人が答えます', 'Plan approvals are answered by the human.'),
+  'needs-pc': () => t('この承認は PC での操作が必要なことがあるので人が答えます', 'This approval may need a person at the PC; the human answers.'),
   'broken-question': () => t('この質問は読み取れないので人が答えます', 'This question cannot be read; the human answers.'),
   'team-command': () => t('nyan team のコマンドなので人が答えます', 'It runs nyan team; the human answers.'),
   'member-gone': () => t('このメンバーはチームを作ったときのセッションではありません（人が答えます）', 'This member is no longer the session the team was made with (the human answers).'),

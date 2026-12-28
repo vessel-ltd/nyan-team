@@ -572,6 +572,7 @@ export type DelegateRefusal =
   | 'before-grant'
   | 'plan'
   | 'broken-question'
+  | 'needs-pc'
   | 'clipped'
   /** a subagent card still in its quiet period */
   | 'quiet'
@@ -596,7 +597,7 @@ export function runsNyanTeam(command: string): boolean {
 
 export function mayLeaderAnswer(
   team: Team,
-  req: Pick<PermissionRequest, 'key' | 'sessionId' | 'toolName' | 'at' | 'interaction' | 'detailClipped' | 'tool' | 'account' | 'accountUnknown'>,
+  req: Pick<PermissionRequest, 'key' | 'sessionId' | 'toolName' | 'at' | 'interaction' | 'needsPc' | 'detailClipped' | 'tool' | 'account' | 'accountUnknown'>,
   now = Date.now(),
   /** ★ Whether the member is still the instance the team was made with (`memberLive`). Absent = not checked (tests) */
   live?: (m: TeamMember) => boolean,
@@ -619,6 +620,8 @@ export function mayLeaderAnswer(
   }
   if (req.toolName === 'ExitPlanMode' || req.interaction?.kind === 'plan') return { ok: false, reason: 'plan' }
   if (requiresInteraction(req.toolName) && !req.interaction) return { ok: false, reason: 'broken-question' }
+  // ★ The CLI drops an allow for it (`needsPcOf`): a leader told "allowed" would wait for a member that is still stopped
+  if (req.needsPc) return { ok: false, reason: 'needs-pc' }
   // ⚠️⚠️ A command too long to show whole is the human's (the leader would approve what it has not read / codex review,
   //    high #3). ★ Judged by `teamHooks.ts` `leaderMay` on what the leader is shown (`cardText`: the exact input, up to
   //    `INPUT_SHOW_MAX`), not by the phone card's `detailClipped`: the phone's full text stops at 8,000 characters, and

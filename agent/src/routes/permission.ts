@@ -19,6 +19,7 @@ import {
   type HookPayload,
   type NotifyFields,
   type PermissionRequest,
+  type SignInLink,
   type PushPayload,
 } from '../../../shared/types.ts'
 import { notifyFieldsFromTranscript } from '../notify.ts'
@@ -47,11 +48,11 @@ import {
   markPromoted,
 } from '../permission.ts'
 import { sendToAll } from '../push.ts'
-import { clearLabelIfSettled, sweepResolved } from '../permissionSweep.ts'
+import { clearLabelIfSettled, sweepResolved, watchSignIn } from '../permissionSweep.ts'
 import { threadUrl } from '../pushUrl.ts'
 import { HOOK_BODY_MAX, HttpError, readJsonBody, type Ctx } from '../router.ts'
 
-import { buildUpdatedInput, describeInteraction, requiresInteraction } from '../claude/interaction.ts'
+import { buildUpdatedInput, describeInteraction, isMcpSignIn, needsPcOf, requiresInteraction, SIGN_IN_WITH_BROWSER, signInServerOf } from '../claude/interaction.ts'
 import { buildCodexAnswers } from '../codex/questions.ts'
 import { actorOf } from '../auth.ts'
 import { autoApproveList, shouldAutoApprove } from '../autoApprove.ts'
@@ -63,6 +64,11 @@ import { agyDelivery, agyDeliveryMessage, AGY_DELIVERY_WAIT_MS } from '../agy/ca
 import { buildAgySteps } from '../agy/questions.ts'
 import { AGY_PREFIX } from '../agy/sessions.ts'
 import { resolveAgentTranscript } from '../claude/subagentTranscript.ts'
+import { discoverConfigDirs } from '../claude/configDirs.ts'
+import { handOverSignIn, parseCallback, type SignInDeps, type SignInResult } from '../claude/signIn.ts'
+import { finishSignInLink, listSignInLinks, lookAtQuestion, watchSignInLink, type LinkAnswer } from '../claude/signInLink.ts'
+import { liveClaudeProcess } from '../claude/sessionIndex.ts'
+import { config } from '../config.ts'
 import { parseTranscriptPath } from './hook.ts'
 import { t } from '../../../shared/i18n.ts'
 import { machineName } from '../machine.ts'
@@ -100,6 +106,8 @@ export async function permissions(): Promise<{
    *    (no marker is raised, so not a single one appears in `permissions`).
    */
   autoApprove: { id: string; until: string; tool?: 'codex' | 'agy' }[]
+  /** ★ Sign-ins waiting for a person, with their links (`claude/signInLink.ts`) */
+  signIns: SignInLink[]
 }> {
   await sweepResolved()
   // ★ `quiet` = the number of subagent requests "waiting quietly".
@@ -121,6 +129,7 @@ export async function permissions(): Promise<{
     ),
     quiet: quietCount(),
     pendingTags: pendingPermTags(),
+    signIns: listSignInLinks(),
     at: new Date().toISOString(),
     // ⚠️ Only `sessionId` and expiry (nothing derived from the conversation / §6.2)
     // ★ `tool` for a Codex row's entry: the phone builds a row from a mark that landed on no row, and that row must
@@ -229,6 +238,7 @@ export function buildPermissionInfo(body: HookPayload): PermissionRequest {
   const items = suggestionItems(body['permission_suggestions'])
   const sub = subagentOf(body)
   const cwdClipped = cwd !== undefined && cwd.length > CWD_MAX
+  const needsPc = needsPcOf(toolName, body['permission_suggestions'])
   return {
     // ★★ Attach a generation so that **only the card that was pressed can be answered** (ABA protection).
     //   Without a generation, when the same command is retried in the same turn,
@@ -273,6 +283,12 @@ export function buildPermissionInfo(body: HookPayload): PermissionRequest {
     ...(describeInteraction(toolName, body['tool_input'])
       ? { interaction: describeInteraction(toolName, body['tool_input']) }
       : {}),
+    // ★★ An allow the CLI would drop / a question whose sign-in page opens on the PC (2026-12-27)
+    ...(needsPc ? { needsPc } : {}),
+    // ★ …and one this agent can finish after a press (`claude/signIn.ts`). ⚠️ `always` only: a server's own tool of that
+    //   name (`likely`) keeps its plain "Allow"
+    ...(needsPc === 'always' && parseCallback(body['tool_input']) ? { signInHere: true as const } : {}),
+    ...(isMcpSignIn(toolName, body['tool_input']) ? { signInOnPc: true as const } : {}),
   }
 }
 
@@ -287,7 +303,7 @@ const CWD_MAX = 1000
  *   deny: the same shape with behavior:"deny"
  *   defer: `{}` (no decision) → Claude Code proceeds with its normal approval flow = answer on the PC
  */
-export async function permissionRequest(ctx: Ctx): Promise<unknown> {
+export async function permissionRequest(ctx: Ctx, links = { look: lookAtQuestion, watch: watchSignInLink }): Promise<unknown> {
   // ★ A large tool input is still a card (review CTL-2 / `HOOK_BODY_MAX`)
   const body = await readJsonBody<HookPayload>(ctx.req, HOOK_BODY_MAX)
   const info = buildPermissionInfo(body)
@@ -350,12 +366,24 @@ export async function permissionRequest(ctx: Ctx): Promise<unknown> {
     agentId: str(body['agent_id']),
   })
 
+  // ★ A sign-in question answered on the PC is found only by looking (`watchSignIn`)
+  const stopSignInWatch = info.signInOnPc ? watchSignIn() : undefined
+  // ★ When its link can be shown on the phone too, the card says so (⚠️ not awaited: the card must not wait for it)
+  const signInServer = info.signInOnPc && info.sessionId ? signInServerOf(body['tool_input']) : undefined
+  const asked = signInServer && info.sessionId ? links.look(info.sessionId, signInServer) : undefined
+  void asked?.then((a) => {
+    if (!a) return
+    info.signInLink = true
+    broadcast({ type: 'permissions-changed', machine: info.machine, at: new Date().toISOString() })
+  })
+
   const startedAt = Date.now()
   let decision: Decision | undefined
   try {
     decision = await waiting
   } finally {
     stopQuietTimer()
+    stopSignInWatch?.()
   }
 
   // ★ Log one line about **how long it waited and how it ended**.
@@ -371,6 +399,12 @@ export async function permissionRequest(ctx: Ctx): Promise<unknown> {
         `elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s result=${decision?.behavior ?? 'no decision'}`,
     ),
   )
+
+  // (not when it was answered on the PC, or by a team's leader: the phone's user did not ask for it)
+  if (signInServer && info.sessionId && decision?.fromPhone && choseBrowser(decision)) {
+    const id = info.sessionId
+    void asked?.then((a) => a && links.watch(id, signInServer, a))
+  }
 
   const endedAt = new Date().toISOString()
   // ★ Do not leave "needs attention" when the hook's connection dropped or it was settled on the PC either.
@@ -401,6 +435,8 @@ export interface AnswerBody {
   notes?: Record<string, string>
   /** ★ "Skip" for an agy question (docs/AGY.md §13): a deny there needs it (an older PWA's button said "deny and stop") */
   skip?: boolean
+  /** ★ "Allow sign-in" (`signInHere`): the person read the PC's warning on the card (`claude/signIn.ts`) */
+  signIn?: boolean
 }
 
 export { AGY_DELIVERY_WAIT_MS }
@@ -413,13 +449,17 @@ export function settledWithin<T>(p: Promise<T>, ms: number): Promise<T | 'slow'>
 }
 
 /** The reply from the phone */
-export async function permissionAnswer(ctx: Ctx, agyWaitMs = AGY_DELIVERY_WAIT_MS): Promise<{ ok: boolean; reason?: string; at?: string }> {
+export async function permissionAnswer(ctx: Ctx, agyWaitMs = AGY_DELIVERY_WAIT_MS): Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }> {
   const body = await readJsonBody<AnswerBody>(ctx.req)
   // ★ An agy card is answered by typing a key (`agy/cards.ts`): its outcome is known only after the key went out,
   //   so the phone waits for it (a key that never reached agy must not read as answered / codex review).
   //   ⚠️ Taken before answering (answering starts the typing)
   const delivery = typeof body.key === 'string' ? agyDelivery(body.key) : undefined
-  const r = answerPermission(body, actorOf(ctx.identity))
+  // ★ A sign-in already answered on the PC: clear it first, so a late press is told so instead of "ok"
+  //   (2026-12-27: it was pressed 75 seconds after the sign-in had finished, and nothing happened)
+  if (listPending().some((p) => p.key === body.key && (p.signInOnPc || p.signInHere))) await sweepResolved().catch(() => undefined)
+  if (body.signIn === true) return finishSignIn(body, actorOf(ctx.identity))
+  const r = answerPermission(body, actorOf(ctx.identity), undefined, undefined, true)
   if (!r.ok || !delivery) return r
   // ★ The outcome is told when the typing ends within `AGY_DELIVERY_WAIT_MS` (most do). ⚠️ Not longer: a relay line runs
   //    its requests one at a time, so a longer wait held the phone's next request (an instruction to Claude) past its
@@ -430,6 +470,114 @@ export async function permissionAnswer(ctx: Ctx, agyWaitMs = AGY_DELIVERY_WAIT_M
   if (d && !d.ok) return { ok: false, reason: agyDeliveryMessage(d.reason) }
   // ★ When it took effect, by this agent's clock (the phone closes the notifications shown before it)
   return d ? { ...r, at: new Date().toISOString() } : r
+}
+
+/** "Sign in now?" answered with "Sign in with browser" */
+function choseBrowser(d: Decision | undefined): boolean {
+  const picked = d?.behavior === 'allow' ? Object.values((d.updatedInput?.['answers'] as Record<string, unknown> | undefined) ?? {}) : []
+  return picked.length === 1 && picked[0] === SIGN_IN_WITH_BROWSER
+}
+
+/** ★★ The address a sign-in ended on, pasted on the phone (`claude/signInLink.ts`) */
+export async function permissionSignIn(ctx: Ctx): Promise<{ ok: boolean; reason?: string; unsure?: true }> {
+  const body = await readJsonBody<{ key?: unknown; url?: unknown }>(ctx.req)
+  if (typeof body.key !== 'string' || typeof body.url !== 'string') {
+    throw new HttpError(400, t('key と url が必要です', '`key` and `url` are required.'))
+  }
+  const r = await finishSignInLink(body.key, body.url)
+  // ⚠️ Never the address here (it carries the code)
+  console.log(`[perm] sign-in link ${r} by=${actorOf(ctx.identity)}`)
+  if (r === 'handed') return { ok: true }
+  return { ok: false, reason: LINK_REFUSAL[r](), ...(r === 'unknown' ? { unsure: true as const } : {}) }
+}
+
+const LINK_REFUSAL: Record<Exclude<LinkAnswer, 'handed'>, () => string> = {
+  'other-address': () =>
+    t(
+      'このサインインの URL ではありません。サインインの最後に開けなかったページの URL（http://localhost… で始まる）を、全部コピーして貼ってください',
+      'This is not the address of this sign-in. Copy the whole address of the page that could not open at the end (it starts with http://localhost…).',
+    ),
+  busy: () => t('サインインを渡しているところです', 'The sign-in is already on its way'),
+  'not-waiting': () =>
+    t(
+      'PC の Claude Code がこのサインインを待っているのを確認できません（完了済みか、時間切れかもしれません）',
+      'Could not see Claude Code on the PC wait for this sign-in (it may be finished, or timed out).',
+    ),
+  gone: () => t('このサインインはもう待っていません（完了済みか、時間切れです）', 'This sign-in is no longer waited for (finished, or timed out).'),
+  refused: () =>
+    t('Claude Code がこの URL を受け付けませんでした。リンクを開き直して、もう一度サインインしてください', 'Claude Code did not take this address. Open the link again and sign in once more.'),
+  unknown: () => SIGN_IN_REFUSAL.unknown(),
+}
+
+/** Sign-ins on their way (by card), so a second press does not open the address again: it works once */
+const signingIn = new Set<string>()
+
+/**
+ * ★★ "Allow sign-in" pressed on the phone (2026-12-28 / the why and the limits are in `claude/signIn.ts`).
+ * ⚠️ Only from `permissionAnswer`: a team's leader and auto-approve never come here.
+ * ★ When it does not go through, the card stays (deny, the PC, or another press are still there).
+ */
+export async function finishSignIn(
+  body: AnswerBody,
+  actor: string,
+  deps: SignInDeps = { proc: async (id) => liveClaudeProcess(await discoverConfigDirs(config().configDirs), id) },
+): Promise<{ ok: boolean; reason?: string; unsure?: true }> {
+  const key = str(body.key)
+  if (!key || body.behavior !== 'allow') throw new HttpError(400, t('key と allow が必要です', '`key` and allow are required.'))
+  const find = () => pendingWithMeta().find((p) => p.info.key === key)
+  const found = find()
+  if (!found) return { ok: false, reason: SIGN_IN_REFUSAL.gone() }
+  const cb = found.info.signInHere ? parseCallback(found.meta?.toolInput) : undefined
+  if (!found.info.sessionId || !cb) throw new HttpError(400, t('サインインの承認ではありません', 'Not a sign-in approval.'))
+  if (signingIn.has(key)) return { ok: false, reason: t('サインインを渡しているところです', 'The sign-in is already on its way') }
+  signingIn.add(key)
+  let r: SignInResult
+  try {
+    // ⚠️ The transcript is read again right before it is sent: the hook stays open after an answer on the PC, so the card
+    //    alone does not tell (codex review)
+    const stillAsked = async (): Promise<boolean> => {
+      await sweepResolved().catch(() => undefined)
+      return find() !== undefined
+    }
+    r = await handOverSignIn(found.info.sessionId, cb, stillAsked, deps)
+  } finally {
+    signingIn.delete(key)
+  }
+  // ⚠️ Never the URL here (it carries the code)
+  console.log(`[perm] sign-in ${r} key=${key.slice(0, 12)}…${key.slice(-4)} by=${actor} tool=${found.info.toolName}`)
+  if (r === 'handed') {
+    // ★ The call itself is not needed any more: denied with a note (Claude reads it), which closes the PC's prompt.
+    //   (Answered on the PC meanwhile ⇒ there is nothing left to close. The sign-in was handed over either way)
+    answerPermission({ key, behavior: 'deny', feedback: SIGN_IN_NOTE }, actor)
+    return { ok: true }
+  }
+  // ★ `unsure`: it may have gone through, so the phone must not say "did not reach"
+  return { ok: false, reason: SIGN_IN_REFUSAL[r](), ...(r === 'unknown' ? { unsure: true as const } : {}) }
+}
+
+/** ★ For Claude, so in English only. ⚠️ "Handed over", not "signed in" (`claude/signIn.ts`) */
+const SIGN_IN_NOTE =
+  'Not a refusal: the user approved this sign-in on their phone, and its callback URL was already handed to Claude Code, ' +
+  'so this call is not needed. Do not call complete_authentication again with this URL. ' +
+  "Go on with the server's tools; only if they are still unavailable, start over with authenticate."
+
+const SIGN_IN_REFUSAL: Record<Exclude<SignInResult, 'handed'>, () => string> = {
+  'not-waiting': () =>
+    t(
+      'PC の Claude Code がこのサインインを待っているのを確認できません（完了済みか、時間切れかもしれません）。拒否して、Claude にサインインをやり直すよう伝えてください',
+      'Could not see Claude Code on the PC wait for this sign-in (it may be finished, or timed out). Deny it and ask Claude to start the sign-in again.',
+    ),
+  gone: () => t('もう答えられません（PC で対応済みです）', 'This can no longer be answered (already handled on the PC).'),
+  refused: () =>
+    t(
+      'Claude Code がこの URL を受け付けませんでした（別のサインインの URL かもしれません）。拒否して、Claude にサインインをやり直すよう伝えてください',
+      'Claude Code did not take this URL (it may belong to another sign-in). Deny it and ask Claude to start the sign-in again.',
+    ),
+  unknown: () =>
+    t(
+      'Claude Code に渡せたか確認できません。PC の画面を確認してください',
+      'Could not tell whether Claude Code took it. Check the screen on the PC.',
+    ),
 }
 
 /**
@@ -445,6 +593,8 @@ export function answerPermission(
   guard?: (target: PermissionRequest | undefined) => { ok: true } | { ok: false; reason: string },
   /** ★ Asked again right before a later key (agy): `Decision.stillValid` */
   stillValid?: () => boolean,
+  /** ★ A person on the phone, not a team's leader: `Decision.fromPhone` */
+  fromPhone = false,
 ): { ok: boolean; reason?: string } {
   const key = str(body.key)
   const behavior = str(body.behavior)
@@ -452,6 +602,9 @@ export function answerPermission(
   if (behavior !== 'allow' && behavior !== 'deny') {
     throw new HttpError(400, t('behavior は allow か deny です', '`behavior` must be allow or deny.'))
   }
+  // ⚠️ A sign-in on its way to the CLI: another answer (a deny from a second phone) would read as taken, while the
+  //    sign-in still goes through (codex review)
+  if (signingIn.has(key)) return { ok: false, reason: t('サインインを渡しているところです', 'The sign-in is already on its way') }
   // ⚠️ Look it up **before answering** (the marker disappears the moment it is answered).
   //    The first 12 characters of key are the head of `prompt_id`, so **two items in the same turn look identical**
   //    (they actually could not be told apart in the journal). Add the tool name so they can be distinguished
@@ -460,6 +613,23 @@ export function answerPermission(
   if (guard) {
     const g = guard(target)
     if (!g.ok) return { ok: false, reason: g.reason }
+  }
+
+  // ★★ The CLI drops an allow for this one ⇒ refuse it with where to answer (an older PWA still shows the button)
+  if (behavior === 'allow' && target?.needsPc === 'always') {
+    return {
+      ok: false,
+      // ⚠️ A background agent's prompt may not be on the PC screen (the same as `pcNote` in the PWA)
+      reason: target.agentType || target.subagent
+        ? t(
+            'この承認はスマホからは許可できません（Claude Code が PC での操作を求めています）。PC の画面に確認が出ていなければ、拒否すると先へ進みます',
+            'This approval cannot be allowed from the phone (Claude Code wants a person at the PC). If it is not on the PC screen, deny it to let the agent move on.',
+          )
+        : t(
+            'この承認はスマホからは許可できません（Claude Code が PC での操作を求めています）。PC の画面で許可してください',
+            'This approval cannot be allowed from the phone (Claude Code wants a person at the PC). Allow it on the PC screen.',
+          ),
+    }
   }
 
   // ★★ Tools that cannot be answered with "yes/no" **are ignored by the CLI without updatedInput**
@@ -527,7 +697,7 @@ export function answerPermission(
     }
   }
 
-  const ok = answer(key, behavior as Behavior, { updatedInput, message: fb.message, ...(stillValid ? { stillValid } : {}) })
+  const ok = answer(key, behavior as Behavior, { updatedInput, message: fb.message, ...(stillValid ? { stillValid } : {}), ...(fromPhone ? { fromPhone: true as const } : {}) })
   if (ok) {
     console.log(
       `[perm] ${behavior} key=${key.slice(0, 12)}…${key.slice(-4)} by=${actor}` +

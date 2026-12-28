@@ -70,6 +70,8 @@ export interface Decision {
    *   Never part of what a hook returns (`decisionResponse` names its fields).
    */
   stillValid?: () => boolean
+  /** ★ A person answered on the phone (not a team's leader). Never part of what a hook returns either */
+  fromPhone?: true
 }
 
 interface Pending {
@@ -490,7 +492,7 @@ export function waitForDecision(
 export function answer(
   clientKey: string,
   behavior: Behavior,
-  extra?: Pick<Decision, 'updatedInput' | 'message' | 'stillValid'>,
+  extra?: Pick<Decision, 'updatedInput' | 'message' | 'stillValid' | 'fromPhone'>,
 ): boolean {
   const entry = pending.get(baseKey(clientKey))
   if (!entry || entry.settled) return false
@@ -502,6 +504,7 @@ export function answer(
     // ⚠️ the reason is only for deny. The CLI does not read it on allow
     ...(behavior === 'deny' && extra?.message ? { message: extra.message } : {}),
     ...(extra?.stillValid ? { stillValid: extra.stillValid } : {}),
+    ...(extra?.fromPhone ? { fromPhone: true as const } : {}),
   })
   return true
 }

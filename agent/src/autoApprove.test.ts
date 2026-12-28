@@ -125,8 +125,13 @@ test('★★★ stops questions with choices and plan approvals (looks at both c
   )
   assert.equal(shouldAutoApprove({ ...bash, toolName: 'ExitPlanMode' }, now), false)
 
+  // ★★ An allow the CLI would drop is never given silently (2026-12-27: no card, no notification, the PC stuck)
+  for (const needsPc of ['always', 'likely'] as const) {
+    assert.equal(shouldAutoApprove({ ...bash, toolName: 'mcp__a__x', needsPc }, now), false, needsPc)
+  }
+
   // ★★ Pin the reverse too: **even for an unknown tool name, stop if `interaction` is attached.**
-  //   ⚠️ MCP tools can also have `requiresUserInteraction`, but **it cannot be told from the hook payload**
+  //   ⚠️ An MCP tool with `requiresUserInteraction` under an `ask` rule **cannot be told from the hook payload**
   //      (measured, see the top of `claude/interaction.ts`). Relying only on the name table would let it through
   assert.equal(
     shouldAutoApprove({ ...bash, toolName: 'mcp__example__ask', interaction: { kind: 'plan' } }, now),

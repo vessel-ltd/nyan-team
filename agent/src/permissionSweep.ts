@@ -35,6 +35,7 @@
 import { t } from '../../shared/i18n.ts'
 import { open } from 'node:fs/promises'
 import { clearPermission } from './claude/hookState.ts'
+import { isMcpSignIn, signInToolPrefixes } from './claude/interaction.ts'
 import { resolveAgentTranscript } from './claude/subagentTranscript.ts'
 import { broadcast } from './events.ts'
 import { abandon, fingerprint, hasPendingForSession, pendingWithMeta } from './permission.ts'
@@ -76,9 +77,11 @@ export async function sweepResolved(): Promise<number> {
     //    getting this wrong means **automatically resolved approvals are never found**
     //    (see the notes in subagentTranscript.ts; found by measuring on 2026-08-14).
     //    If not found, look at the main one (as before; lean toward not clearing too much)
-    const file =
-      (await resolveAgentTranscript(item.meta!.transcriptPath, item.meta?.agentId)) ??
-      item.meta!.transcriptPath!
+    const own = await resolveAgentTranscript(item.meta!.transcriptPath, item.meta?.agentId)
+    // ⚠️⚠️ Not for a sign-in question: it is judged by **another** call's result, and the parent's own call to the same
+    //    server would clear a sub-agent's question that still waits (2026-12-27 codex review, blocker)
+    if (!own && item.meta?.agentId && isMcpSignIn(item.info.toolName, item.meta.toolInput)) continue
+    const file = own ?? item.meta!.transcriptPath!
     const list = byFile.get(file) ?? []
     list.push(item)
     byFile.set(file, list)
@@ -87,16 +90,20 @@ export async function sweepResolved(): Promise<number> {
   let dropped = 0
   for (const [file, list] of byFile) {
     let records: Rec[]
+    let span: Span
     try {
-      records = await readTailRecords(file)
+      ;({ records, span } = await readTailRecords(file))
     } catch {
       continue // gone or unreadable ⇒ do not touch
     }
     const done = executedAt(records)
     for (const item of list) {
       const fp = fingerprint(item.info.toolName, item.meta?.toolInput)
+      // ★★ An MCP sign-in question is asked by the CLI itself, so it has no tool_use of its own: judge by the MCP call
+      //    waiting behind it (2026-12-27: answered on the PC, the card stayed until the turn ended)
+      const signIn = !done.has(fp) && isMcpSignIn(item.info.toolName, item.meta?.toolInput)
       // ★ whether **the latest tool_use** with that fingerprint has a result. null means unresolved, so do not touch
-      const resultAt = done.get(fp)
+      const resultAt = signIn ? signInDoneAt(records, span, item.meta!, Date.parse(item.info.at)) : done.get(fp)
       if (resultAt === undefined || resultAt === null) continue
       // ★★ only consider "results returned after the approval was requested".
       //
@@ -153,14 +160,20 @@ export function clearLabelIfSettled(sessionId: string | undefined): boolean {
   return clearPermission(sessionId)
 }
 
+/** The bytes a read covered: `from` = where it began (0 = nothing was left out), `end` = the end of its last whole line */
+interface Span {
+  from: number
+  end: number
+}
+
 /** Reads the tail of the transcript into records */
-async function readTailRecords(file: string): Promise<Rec[]> {
+async function readTailRecords(file: string): Promise<{ records: Rec[]; span: Span }> {
   const fh = await open(file, 'r')
   try {
     const { size } = await fh.stat()
     const from = Math.max(0, size - TAIL_BYTES)
     const len = size - from
-    if (len <= 0) return []
+    if (len <= 0) return { records: [], span: { from: 0, end: 0 } }
     const buf = Buffer.alloc(len)
     await fh.read(buf, 0, len, from)
     const lines = buf.toString('utf8').split('\n')
@@ -176,9 +189,113 @@ async function readTailRecords(file: string): Promise<Rec[]> {
         // a line still being written. Discard it
       }
     }
-    return out
+    return { records: out, span: { from, end: from + buf.lastIndexOf(0x0a) + 1 } }
   } finally {
     await fh.close()
+  }
+}
+
+/**
+ * ★ The calls each waiting sign-in question could belong to: call id → when its result came (null = still running),
+ *   and whether we have seen all of them (`complete`), up to where (`end`).
+ * ⚠️⚠️ **Remembered from the moment it is asked** (`watchSignIn`), not re-read each time: only the tail of the transcript is
+ *    read, so a call pushed out of it would be forgotten and the card cleared by the others' results
+ *    (2026-12-27 codex review, blocker).
+ */
+const signInCalls = new WeakMap<object, { complete: boolean; end: number; calls: Map<string, number | null> }>()
+
+/**
+ * ★★ Do these records hold every call that was open when the question was asked?
+ *
+ * Calls that wait at the same time all belong to **one assistant message** (the model speaks again only after every result
+ * of the last one is in) ⇒ they are all here if the message being run then is here from its start: an assistant record of
+ * **another** message comes before it, or nothing was left out.
+ * ⚠️⚠️ Otherwise a call may have left the tail before we ever looked (a big result between two parallel calls), and the
+ *    other call's result would clear a question that still waits (2026-12-27 codex review, blocker).
+ */
+function seesWholeMessage(records: Rec[], span: Span, askedAt: number): boolean {
+  if (span.from === 0) return true
+  const ids: unknown[] = []
+  for (const rec of records) {
+    if (rec['type'] !== 'assistant' || !(Date.parse(String(rec['timestamp'])) <= askedAt)) continue
+    ids.push((rec['message'] as Rec | undefined)?.['id'])
+  }
+  const running = ids.at(-1)
+  return typeof running === 'string' && ids.some((id) => typeof id === 'string' && id !== running)
+}
+
+/**
+ * ★★ When the MCP call behind a sign-in question ended, or `null` while it (or any call it could be) still runs.
+ *
+ * The question does not say which call it belongs to ⇒ every call to that server that was **open when it was asked**
+ * is a candidate, and **all** of them must have ended.
+ * ⚠️ No candidate found (not written yet, an unknown wording), or not sure we saw them all ⇒ `null` = leave the card
+ *    (the end of the turn clears it, as before).
+ * (Exported for tests: the order in which reads finish cannot be arranged from outside.)
+ */
+export function signInDoneAt(records: Rec[], span: Span, meta: { toolInput?: unknown }, askedAt: number): number | null {
+  const prefixes = signInToolPrefixes(meta.toolInput)
+  if (prefixes.length === 0 || !Number.isFinite(askedAt)) return null
+  let noted = signInCalls.get(meta)
+  if (!noted) signInCalls.set(meta, (noted = { complete: false, end: 0, calls: new Map() }))
+  // ⚠️⚠️ Sweeps overlap (this watch, the phone's list, an answer). An older read that finishes last must not speak: it
+  //    would call "complete" what the newer read already found incomplete (2026-12-27 codex review, blocker)
+  if (span.end < noted.end) return null
+  const { calls } = noted
+  // ⚠️⚠️ "Complete" holds only while each read joins on to the last one. The calls may not be written yet at the first
+  //    look, and one that came and left between two looks would never be noted (2026-12-27 codex review, blocker)
+  noted.complete = (noted.complete && span.from < noted.end) || seesWholeMessage(records, span, askedAt)
+  noted.end = span.end
+  for (const { at, block } of toolBlocks(records)) {
+    if (block['type'] === 'tool_use' && typeof block['id'] === 'string') {
+      const name = typeof block['name'] === 'string' ? block['name'] : ''
+      if (at <= askedAt && !calls.has(block['id']) && prefixes.some((p) => name.startsWith(p))) calls.set(block['id'], null)
+    } else if (block['type'] === 'tool_result' && typeof block['tool_use_id'] === 'string') {
+      if (Number.isFinite(at) && calls.has(block['tool_use_id'])) calls.set(block['tool_use_id'], at)
+    }
+  }
+  if (!noted.complete) return null
+  let last: number | null = null
+  for (const end of calls.values()) {
+    if (end === null) return null
+    last = Math.max(last ?? end, end)
+  }
+  return last
+}
+
+/** How often a waiting sign-in question is checked. The phone's own refetch can be a minute away (`pollPlan.ts`) */
+const SIGN_IN_WATCH_MS = 3000
+
+/**
+ * ★★ While a sign-in question waits, look for its end here (2026-12-27: seen in a real browser — the rule was right, but
+ *    the card stayed for the minute until the phone asked for the list again).
+ * ★ The first look is right away: it notes the calls that are open now (`signInCalls`).
+ * @returns stop it (call when the card is settled)
+ */
+export function watchSignIn(intervalMs = SIGN_IN_WATCH_MS): () => void {
+  let busy = false
+  const look = (): void => {
+    if (busy) return
+    busy = true
+    void sweepResolved()
+      .catch(() => undefined)
+      .finally(() => (busy = false))
+  }
+  look()
+  const timer = setInterval(look, intervalMs)
+  timer.unref?.()
+  return () => clearInterval(timer)
+}
+
+/** The content blocks of the records, with the time of the record each is in (NaN when unreadable) */
+function* toolBlocks(records: Rec[]): Generator<{ at: number; block: Rec }> {
+  for (const rec of records) {
+    const message = rec['message']
+    if (!message || typeof message !== 'object') continue
+    const content = (message as Rec)['content']
+    if (!Array.isArray(content)) continue
+    const at = typeof rec['timestamp'] === 'string' ? Date.parse(rec['timestamp']) : Number.NaN
+    for (const block of content) if (block && typeof block === 'object') yield { at, block: block as Rec }
   }
 }
 
@@ -199,22 +316,13 @@ export function executedAt(records: Rec[]): Map<string, number | null> {
   const latestUseByFp = new Map<string, string>()
   const resultTimeById = new Map<string, number>()
 
-  for (const rec of records) {
-    const message = rec['message']
-    if (!message || typeof message !== 'object') continue
-    const content = (message as Rec)['content']
-    if (!Array.isArray(content)) continue
-    const at = typeof rec['timestamp'] === 'string' ? Date.parse(rec['timestamp']) : Number.NaN
-    for (const block of content) {
-      if (!block || typeof block !== 'object') continue
-      const b = block as Rec
-      if (b['type'] === 'tool_use' && typeof b['id'] === 'string') {
-        const name = typeof b['name'] === 'string' ? b['name'] : undefined
-        latestUseByFp.set(fingerprint(name, b['input']), b['id'])
-      } else if (b['type'] === 'tool_result' && typeof b['tool_use_id'] === 'string') {
-        // a result with an unreadable time is unusable (the premise is separating by time)
-        if (Number.isFinite(at)) resultTimeById.set(b['tool_use_id'], at)
-      }
+  for (const { at, block: b } of toolBlocks(records)) {
+    if (b['type'] === 'tool_use' && typeof b['id'] === 'string') {
+      const name = typeof b['name'] === 'string' ? b['name'] : undefined
+      latestUseByFp.set(fingerprint(name, b['input']), b['id'])
+    } else if (b['type'] === 'tool_result' && typeof b['tool_use_id'] === 'string') {
+      // a result with an unreadable time is unusable (the premise is separating by time)
+      if (Number.isFinite(at)) resultTimeById.set(b['tool_use_id'], at)
     }
   }
 

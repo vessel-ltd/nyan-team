@@ -9,10 +9,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { connect } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { readClaudeScreen } from './claude/signInLink.ts'
 
 const RELAY = new URL('../../scripts/relay.py', import.meta.url).pathname
 const hasScript = spawnSync('script', ['--version']).status === 0
@@ -98,7 +99,7 @@ test('★ screen: autowrap off keeps a long line on its row; a resize keeps the 
 })
 
 /** Runs the relay in a pty around a fake child (`name` decides whether the relay keeps a screen) */
-async function relayWith(t: { after(fn: () => void | Promise<void>): void }, name: string) {
+async function relayWith(t: { after(fn: () => void | Promise<void>): void }, name: string, sock = '') {
   const dir = mkdtempSync(join(tmpdir(), 'nyan-relay-screen-'))
   mkdirSync(join(dir, 'bin'))
   const child = join(dir, 'bin', name)
@@ -106,7 +107,7 @@ async function relayWith(t: { after(fn: () => void | Promise<void>): void }, nam
   // draws a question, then records every byte it is given
   writeFileSync(child, `#!/bin/sh\nprintf 'Question 1/1: Which?\\r\\n> 1. apple\\r\\n'\nstty raw -echo 2>/dev/null\nexec cat > ${JSON.stringify(keys)}\n`)
   chmodSync(child, 0o755)
-  const proc = spawn('script', ['-qec', `python3 ${RELAY} -- ${child}`, '/dev/null'], {
+  const proc = spawn('script', ['-qec', `python3 ${RELAY} ${sock && `--sock ${join(dir, sock)}`} -- ${child}`, '/dev/null'], {
     stdio: ['pipe', 'pipe', 'ignore'],
     env: { ...process.env, NYAN_REMOTE_STATE_DIR: dir, RELAY_LOG: join(dir, 'relay.log') },
   })
@@ -124,12 +125,12 @@ async function relayWith(t: { after(fn: () => void | Promise<void>): void }, nam
     if (proc.exitCode === null && proc.signalCode === null) await new Promise((r) => proc.once('exit', r))
     rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   })
-  let reg: { socket: string; screen?: boolean; pid: number } | undefined
+  let reg: { socket: string; screen?: boolean; tail?: boolean; pid: number } | undefined
   for (let i = 0; i < 80 && !reg; i++) {
     await sleep(100)
     const panes = join(dir, 'panes')
     const f = existsSync(panes) ? readdirSync(panes).find((n) => n.endsWith('.json')) : undefined
-    if (f) reg = JSON.parse(readFileSync(join(panes, f), 'utf8')) as { socket: string; screen?: boolean; pid: number }
+    if (f) reg = JSON.parse(readFileSync(join(panes, f), 'utf8')) as { socket: string; screen?: boolean; tail?: boolean; pid: number }
   }
   assert.ok(reg, 'the relay registered')
   // the relay is the child's parent
@@ -165,8 +166,81 @@ test('★★ an agy relay answers 0x02 with the screen and types nothing; its re
 })
 
 test('★★ a relay around anything else keeps no screen and does not say so (the agent never asks it)', { skip: !hasScript || !hasPython }, async (t) => {
-  const { reg } = await relayWith(t, 'claude')
-  assert.equal(reg.screen, undefined)
+  const { reg } = await relayWith(t, 'codex')
+  assert.deepEqual([reg.screen, reg.tail], [undefined, undefined])
+})
+
+test('★★★ a claude relay hands out its latest output, types nothing, and keystrokes still arrive (2026-12-28)', { skip: !hasScript || !hasPython }, async (t) => {
+  const { reg, keys } = await relayWith(t, 'claude')
+  assert.deepEqual([reg.tail, reg.screen], [true, undefined], 'not taken for a screen (`screen` is agy\'s)')
+  assert.match(await ask(reg.socket, Buffer.from([0x02])), /^\d+ \d+ \d+\nQuestion 1\/1: Which\?\r+\n> 1\. apple/)
+  const shown = await readClaudeScreen(reg.socket)
+  assert.equal(shown?.cols, 80)
+  assert.match(shown!.text, /^Question 1\/1: Which\?\n> 1\. apple\n/)
+  const c = connect(reg.socket)
+  c.on('connect', () => c.end('hello'))
+  await sleep(500)
+  assert.equal(readFileSync(keys, 'latin1'), 'hello', 'only the keystrokes were typed')
+})
+
+test('★★ a claude relay on a socket path given by hand does not offer it (another relay may take that path over)', { skip: !hasScript || !hasPython }, async (t) => {
+  const { reg } = await relayWith(t, 'claude', 'own.sock')
+  assert.deepEqual([reg.tail, reg.screen], [undefined, undefined])
+})
+
+test('★★ readClaudeScreen: an answer that is short (the relay never waits) or not understood is no screen', { skip: !hasPython }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'nyan-tail-'))
+  let answer = ''
+  const server = createServer((c) => c.once('data', () => c.end(answer)))
+  await new Promise<void>((r) => server.listen(join(dir, 's'), r))
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  for (const [a, want] of [
+    ['2 10 5\nhello', { cols: 10, text: 'hello\n' }],
+    ['2 10 6\nhello', undefined],
+    ['hello', undefined],
+    ['', undefined],
+  ] as const) {
+    answer = a
+    assert.deepEqual(await readClaudeScreen(join(dir, 's')), want, JSON.stringify(a))
+  }
+})
+
+test('★★★ Tail: nothing is rebuilt in the relay, it stays small, never raises and never waits (the daily path)', { skip: !hasPython }, () => {
+  const code = [
+    'import importlib.util, socket, sys, time',
+    `spec = importlib.util.spec_from_file_location("relay", ${JSON.stringify(RELAY)})`,
+    'r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)',
+    'made = []',
+    'real = r.Screen',
+    'class Spy(real):',
+    '    def __init__(self, *a): made.append(1); super().__init__(*a)',
+    'r.Screen = Spy',
+    't = r.viewer_for("/x/claude", 5, 40)',
+    'big = 0',
+    'for i in range(200):',
+    '    t.safe_feed(b"y" * 4000 + b"\\r\\n"); big = max(big, len(t.buf))',
+    't.safe_feed(b"last")',
+    'a = t.answer(); head, body = a.split(b"\\n", 1)',
+    'print(len(made), big <= 2 * r.TAIL_BYTES + 5000, head.decode() == f"5 40 {r.TAIL_BYTES}", len(body) == r.TAIL_BYTES, body.endswith(b"last"))',
+    // a reader that never reads: the relay goes on at once
+    'x, y = socket.socketpair()',
+    'at = time.monotonic()',
+    'for i in range(50): r.send_tail(x, a)',
+    'print(time.monotonic() - at < 0.5)',
+    'x, y = socket.socketpair(); r.send_tail(x, a); x.close(); got = b""',
+    'while (d := y.recv(65536)): got += d',
+    'print(got == a)',
+    't.safe_resize(6, 20)',
+    'print(t.answer())',
+    't.safe_feed(None); t.safe_feed(b"ok")',
+    'print(t.answer())',
+    'print(r.viewer_for("/x/codex", 5, 40), type(r.viewer_for("agy", 5, 40)).__name__)',
+  ].join('\n')
+  const out = execFileSync('python3', ['-c', code], { encoding: 'utf8', env: { ...process.env, RELAY_LOG: '/dev/null' } }).trim().split('\n')
+  assert.deepEqual(out, ['0 True True True True', 'True', 'True', "b'6 20 0\\n'", "b'6 20 2\\nok'", 'None Spy'])
 })
 
 test('★★ screen: never breaks the relay — a wide character on a one-column screen, a restore outside it, anything raising', { skip: !hasPython }, () => {

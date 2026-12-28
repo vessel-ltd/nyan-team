@@ -21,7 +21,7 @@ const LOGIN = 'k@example.com'
  * ★ Fake agent that answers only `/permissions`.
  * @param accept which identification to accept ('token' / 'login' / 'none')
  */
-async function fakeAgent(accept, permissions = []) {
+async function fakeAgent(accept, permissions = [], more = {}) {
   const seen = []
   const server = createServer((req, res) => {
     const token = req.headers['x-nyan-remote-token']
@@ -33,7 +33,7 @@ async function fakeAgent(accept, permissions = []) {
       return
     }
     res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ permissions, quiet: 0, autoApprove: [] }))
+    res.end(JSON.stringify({ permissions, quiet: 0, autoApprove: [], ...more }))
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   return { server, seen, port: server.address().port }
@@ -303,6 +303,20 @@ test('★★ left-out cards exist but printing crashes → still 1 (the flag is 
     const out = await runWith(['--import', `file://${f}`], { NYAN_REMOTE_STATE_DIR: dir })
     assert.equal(out.code, 1, `⚠️⚠️ a live approval exists but got ${out.code}: ${out.stderr}`)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('★ a sign-in open on the phone is told, but does not block a restart (the PC goes on)', async () => {
+  const agent = await fakeAgent('token', [], { signIns: [{ key: 'k', url: 'https://secret.example/authorize?state=x' }] })
+  const dir = stateDir()
+  try {
+    const r = await run({ NYAN_REMOTE_STATE_DIR: dir, NYAN_REMOTE_PORT: String(agent.port) })
+    assert.equal(r.code, 0, r.stderr)
+    assert.match(r.stdout, /サインイン中の MCP 1 件/)
+    assert.doesNotMatch(r.stdout, /secret/)
+  } finally {
+    agent.server.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

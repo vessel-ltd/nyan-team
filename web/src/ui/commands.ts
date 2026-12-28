@@ -125,11 +125,11 @@ export const COMMAND_UI: Record<ConfirmKind, CommandUi> = {
     //    what the person pressing it understands differs from what actually happens
     get body() {
       return t(
-        'このセッションの「はい/いいえ」の承認を、選んだ時間だけ自動で許可します（選択肢つきの質問と' +
-          'プラン承認は今までどおり止まります）。⚠️ コマンドの実行・ファイルの書き換え・Web 取得も' +
+        'このセッションの「はい/いいえ」の承認を、選んだ時間だけ自動で許可します（選択肢つきの質問・' +
+          'プラン承認・PC での操作が要る MCP の承認は止まります）。⚠️ コマンドの実行・ファイルの書き換え・Web 取得も' +
           '中身を問わず自動で通ります。PC の画面にも確認は出ません。',
-        'Automatically allows this session\'s yes/no approvals for the chosen time (questions with choices and ' +
-          'plan approvals still stop as before). ⚠️ Running commands, editing files and web fetches also ' +
+        'Automatically allows this session\'s yes/no approvals for the chosen time (questions with choices, ' +
+          'plan approvals and MCP approvals that need a person at the PC still stop). ⚠️ Running commands, editing files and web fetches also ' +
           'go through automatically regardless of content. No confirmation appears on the PC screen either.',
       )
     },

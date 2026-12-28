@@ -22,9 +22,9 @@
 //   Accepting it would allow "rewriting the command while pressing approve on a Bash approval".
 //   Only **labels** come from the phone. We match them here against the original `tool_input` and build the input.
 //
-// ⚠️ MCP tools can have the same property via `anthropic/requiresUserInteraction`, but
-//   **it cannot be told from the hook payload**. We handle only the two known tools and
-//   accept that everything else stays as before (= may be missed).
+// ★★ MCP tools can have the same property (`anthropic/requiresUserInteraction`, and the CLI's own
+//   `mcp__<server>__complete_authentication`). For those **even an `updatedInput` does not help**: every `allow` is
+//   dropped (measured on 2.1.358, 2026-12-27; it stalled a real sign-in for 87 seconds). ⇒ `needsPcOf` below.
 
 import type { Interaction, InteractionOption, InteractionQuestion } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
@@ -45,6 +45,62 @@ export const EXIT_PLAN_MODE = 'ExitPlanMode'
 
 export function requiresInteraction(toolName: string): boolean {
   return toolName === ASK_USER_QUESTION || toolName === EXIT_PLAN_MODE
+}
+
+/** The CLI's own tool that finishes an MCP sign-in (one per server that needs one) */
+const MCP_COMPLETE_AUTH = /^mcp__.+__complete_authentication$/
+
+/**
+ * ★★ Whether the CLI will discard an `allow` for this request (`PermissionRequest.needsPc`).
+ *
+ * Measured on 2.1.358 (2026-12-27), `permission_suggestions` in the payload:
+ *   - `complete_authentication`, and a tool with `anthropic/requiresUserInteraction` … **`[]`** (allow dropped, deny works)
+ *   - an ordinary MCP tool … `[{type:'addRules', …}]` (allow works)
+ *   - **any of them under an `ask` rule … the key is absent** (the first two still drop the allow, the last still takes it)
+ * ⚠️ `[]` is what we saw, not a contract ⇒ alone it only makes `likely` (the button stays). `always` needs the name too.
+ * ⚠️ Without the key only the name is left, and a server may have an ordinary tool of that name ⇒ `likely` (taking the
+ *    button away could take the only way to answer). A tool with `requiresUserInteraction` under an `ask` rule is missed:
+ *    its allow does nothing, and the phone then says to answer on the PC.
+ */
+export function needsPcOf(toolName: string, suggestions: unknown): 'always' | 'likely' | undefined {
+  if (!toolName.startsWith('mcp__')) return undefined
+  if (Array.isArray(suggestions) && suggestions.length > 0) return undefined
+  const signIn = MCP_COMPLETE_AUTH.test(toolName)
+  if (Array.isArray(suggestions)) return signIn ? 'always' : 'likely'
+  return signIn ? 'likely' : undefined
+}
+
+/**
+ * ★★ The question the CLI itself asks when an MCP server's sign-in ran out ("… needs you to sign in … Sign in now?").
+ * ⚠️ No model wrote it, so **it is not in the transcript** (only the MCP call that waits behind it is):
+ *    the usual clean-up never finds it ⇒ `permissionSweep.ts` looks for that call instead.
+ */
+export function isMcpSignIn(toolName: string, toolInput: unknown): boolean {
+  if (toolName !== ASK_USER_QUESTION) return false
+  return asRecord(asRecord(toolInput)?.['metadata'])?.['source'] === 'mcp_step_up_reauth'
+}
+
+/** ★ The answer to that question that opens the browser on the PC (the CLI's own label) */
+export const SIGN_IN_WITH_BROWSER = 'Sign in with browser'
+
+/** The server that question is about (its name appears only in the question's text). Undefined for a text we do not know */
+export function signInServerOf(toolInput: unknown): string | undefined {
+  const qs = asRecord(toolInput)?.['questions']
+  const text = Array.isArray(qs) && qs.length === 1 ? str(asRecord(qs[0])?.['question']) : undefined
+  return text ? /^MCP server "(.+)" needs you to sign in/.exec(text)?.[1] : undefined
+}
+
+/**
+ * ★ Tool-name prefixes of the server that question is about.
+ *   Empty when the text is not the one we know ⇒ the caller leaves the card alone.
+ * ⚠️ The CLI turns every other character into `_`; for claude.ai connectors it also squeezes repeats ⇒ both forms.
+ */
+export function signInToolPrefixes(toolInput: unknown): string[] {
+  const name = signInServerOf(toolInput)
+  if (!name) return []
+  const plain = name.replace(/[^A-Za-z0-9_-]/g, '_')
+  const squeezed = plain.replace(/_+/g, '_').replace(/^_|_$/g, '')
+  return [...new Set([plain, squeezed])].filter(Boolean).map((n) => `mcp__${n}__`)
 }
 
 function str(v: unknown): string | undefined {
