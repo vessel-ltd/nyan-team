@@ -119,6 +119,7 @@ export function selectLive(
       waitingFor: e.waitingFor,
       startedAt: e.startedAt,
       messagingSocketPath: e.messagingSocketPath,
+      jobId: e.jobId,
     })
   }
   return out

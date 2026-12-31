@@ -7,7 +7,10 @@
 //      open a stolen phone can work on the PC anyway, and while it was off nobody noticed the feature.
 //   2. **Only folders the person already trusts in Claude Code on this PC**, picked from a list. The phone sends the
 //      entry's id and never a path (`startSession` looks it up in a list built again right then). Trust is not given here.
-//   3. **The permission mode is always `default`**: no way to start one that skips approvals.
+//   3. **The permission mode is always `auto`**, never what the phone asks for: no way to start one that skips every check.
+//      ★ `default` until 1.0.17; changed on 2026-12-31 (user decision) to what `claude` itself starts with in a terminal
+//      (Claude Code 2.1.283+). Its classifier refuses risky actions without asking. Where auto cannot be used, Claude Code
+//      falls back to asking (its docs).
 //   4. A text starting with `/` or `!` is refused, as everywhere.
 //   5. The log says which device started it (`by=…`), never what was written.
 //
@@ -20,7 +23,7 @@ import { homedir, userInfo } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import type { StartAccount, StartFolder } from '../../../shared/types.ts'
 import { startSetting } from '../config.ts'
-import { claudeEnv, configDirVar, hasOwnScope, JOB_ID, ownScope, realClaude, runClaude } from './background.ts'
+import { claudeEnv, configDirVar, JOB_ID, outlivesUs, ownScope, realClaude, runClaude } from './background.ts'
 import type { ConfigDir } from './configDirs.ts'
 import { readIndexEntriesDetailed } from './sessionIndex.ts'
 
@@ -35,8 +38,7 @@ export type StartUnavailable = 'off' | 'platform' | 'no-claude'
 
 /**
  * Whether this PC can start sessions.
- * ⚠️ `platform`: only where the session can be moved out of our service (systemd). On a Mac it is not known yet whether it
- *    outlives a restart of nyan-team, so it is not offered there.
+ * ⚠️ `platform`: only where the session outlives a restart of nyan-team (`outlivesUs`).
  */
 export async function startUnavailable(): Promise<StartUnavailable | undefined> {
   if (!(await startSetting()).enabled) return 'off'
@@ -45,7 +47,7 @@ export async function startUnavailable(): Promise<StartUnavailable | undefined> 
 
 /** The same, whatever the setting says */
 export function startUnsupported(): Exclude<StartUnavailable, 'off'> | undefined {
-  if (!hasOwnScope()) return 'platform'
+  if (!outlivesUs()) return 'platform'
   if (!realClaude()) return 'no-claude'
   return undefined
 }
@@ -137,7 +139,7 @@ export function claudeArgs(text: string, mcpConfig?: string): string[] {
   return [
     '--bg',
     '--permission-mode',
-    'default',
+    'auto',
     // ★ Work in the folder that was picked: by default a background session moves to a git worktree of its own (measured off)
     '--settings',
     '{"worktree":{"bgIsolation":"none"}}',

@@ -457,16 +457,20 @@ It takes effect at once, without a restart. `nyan new-session` alone says whethe
 
 A **New session** button appears above the list: pick the PC, the profile and a folder, and write the first
 instruction. Claude Code itself runs the session in the background (`claude --bg`), so no window opens on the PC; there
-you can open it from `claude agents` in that folder. From the phone it works like any other session, and **End session**
+you can open it from `claude agents` in that folder, or with the command the phone shows at the top of the session. From the phone it works like any other session, and **End session**
 stops it.
 
 **What it allows:** with it off, a stolen unlocked phone can only act on sessions that are open on the PC. With it on,
 that phone can start work on the PC at any time. Revoke a lost phone with `nyan devices`.
 
 - Only folders where you already accepted Claude Code's trust prompt on that PC can be picked. The phone cannot send a path.
-- Sessions always start in the normal permission mode: approvals come to the phone as usual.
+- Sessions always start in Claude Code's auto mode, as `claude` does in a terminal by default, even if your settings choose
+  another mode (1.0.16 and 1.0.17 started them in the mode that asks). Claude Code then runs what it considers safe without
+  asking, and refuses what it considers risky. What it still asks comes to the phone as usual. Where auto mode cannot be used (the
+  model, or an administrator's setting), Claude Code asks instead.
 - The agent's log says which phone started one, and never what you wrote.
-- Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later). Not on macOS yet, and Claude Code only.
+- macOS (from 1.0.18), and Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later). Claude Code only. A PC that
+  sleeps cannot be reached: a laptop with its lid closed usually does.
 - Your shell's aliases and functions for `claude` are not used (your `PATH` and variables are). If yours passes an MCP
   configuration, name the file in `~/.nyan-remote/config.json`: `{ "start": { "mcpConfig": "/absolute/path.json" } }`.
 - An approval can be answered from the phone for 24 hours, and not after the agent restarts. For these sessions the phone

@@ -15,6 +15,7 @@ import { homedir, userInfo } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve as absolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readJsonFile, stateDir, statePath } from '../state.ts'
+import { sameProcStart } from './sessionIndex.ts'
 
 const VIEW = fileURLToPath(new URL('../../../scripts/bg_view.py', import.meta.url))
 
@@ -81,6 +82,16 @@ export function hasOwnScope(): boolean {
 }
 
 /**
+ * ★ Whether a session started here goes on when nyan-team stops or restarts (an update does).
+ * macOS: yes as it is. launchd ends only the job's own process group, and Claude Code's supervisor and session each have
+ *   one of their own (measured 2026-12-31 on macOS 27.3 with `launchctl kickstart -k` and `bootout`).
+ * Linux: only outside our cgroup (`ownScope`).
+ */
+export function outlivesUs(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || hasOwnScope()
+}
+
+/**
  * The command, moved out of this service's cgroup where that is possible.
  * ⚠️⚠️ `--expand-environment=no`: systemd puts `${VAR}` into the arguments by itself. What the person wrote is one of them,
  *    and `${NOTHING}/exit` arrived as `/exit`, past the refusal of commands (measured 2026-12-30 / codex review).
@@ -103,6 +114,19 @@ export async function configDirVar(profile: string, home = homedir()): Promise<s
   const at = async (p: string): Promise<number> => stat(p).then((s) => s.mtimeMs, () => -1)
   const [outside, inside] = await Promise.all([at(join(home, '.claude.json')), at(join(dir, '.claude.json'))])
   return inside > outside ? dir : undefined
+}
+
+/**
+ * ★ What to type on the PC to open a background session there (shown on the phone / 2026-12-31).
+ * `configDir` = `configDirVar`'s answer: the id is only known to the profile it was started with.
+ */
+export function attachCommand(jobId: string | undefined, configDir: string | undefined, home = homedir()): string | undefined {
+  if (jobId === undefined || !JOB_ID.test(jobId)) return undefined
+  if (configDir === undefined) return `claude attach ${jobId}`
+  // ⚠️ `~` is expanded only outside quotes: a path that needs them is written out
+  const plain = /^[\w@%+:,./-]+$/.test(configDir)
+  const path = !plain ? `'${configDir.replaceAll("'", `'\\''`)}'` : configDir.startsWith(`${home}/`) ? `~${configDir.slice(home.length)}` : configDir
+  return `CLAUDE_CONFIG_DIR=${path} claude attach ${jobId}`
 }
 
 /** ★ This environment without what belongs to our own service, for the profile `configDirVar` answered */
@@ -151,7 +175,8 @@ function touch(view: View): void {
 /** The announcement of a view that is ready: its keystroke socket */
 async function announced(bg: BackgroundRef): Promise<string | undefined> {
   const rec = await readJsonFile<{ procStart?: unknown; socket?: unknown; paste?: unknown }>(join('panes', `${bg.pid}.json`))
-  return rec.kind === 'ok' && rec.value.procStart === bg.procStart && rec.value.paste === true && typeof rec.value.socket === 'string' ? rec.value.socket : undefined
+  // ⚠️ `sameProcStart`: on a Mac the CLI writes "Jan  1" and the relay "Jan 1", so on days 1-9 `===` never matched
+  return rec.kind === 'ok' && typeof rec.value.procStart === 'string' && sameProcStart(rec.value.procStart, bg.procStart) && rec.value.paste === true && typeof rec.value.socket === 'string' ? rec.value.socket : undefined
 }
 
 async function start(bg: BackgroundRef): Promise<View | undefined> {

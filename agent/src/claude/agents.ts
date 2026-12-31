@@ -41,6 +41,8 @@ export interface LiveAgent {
    */
   waitingFor?: string
   startedAt?: number
+  /** ★ A background session's id for `claude attach` (only from `sessions/<pid>.json`) */
+  jobId?: string
   /**
    * UNIX socket for dropping messages into a running session (ARCHITECTURE.md §9.7).
    * Only available from `sessions/<pid>.json` (not in this command's output).

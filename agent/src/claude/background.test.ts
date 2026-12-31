@@ -8,10 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { ConfigDir } from './configDirs.ts'
+import { attachCommand, hasOwnScope, outlivesUs } from './background.ts'
 import { dismissDialog, findPane, scanPanes, sendKeysToSession } from './keys.ts'
 import { aliveProcStartFreshSync } from './sessionIndex.ts'
 
-const skip = process.platform !== 'linux' || spawnSync('python3', ['--version']).status !== 0
+const skip = spawnSync('python3', ['--version']).status !== 0
 
 async function world(t: TestContext, status = 'idle'): Promise<{ base: string; dir: ConfigDir; pid: number; sid: string; typed: () => string; index: (status: string) => Promise<void> }> {
   const base = await mkdtemp(join(tmpdir(), 'nyan-bg-'))
@@ -75,6 +76,21 @@ test('★★★ text reaches a background session as keystrokes, through one sha
   assert.equal(existsSync(join(w.base, 'state', 'panes', `${w.pid}.json`)), false)
 })
 
+test('★★★ the start time is compared as elsewhere: a Mac writes "Jan  1" and the relay "Jan 1" (2026-12-31)', { skip }, async (t) => {
+  const w = await world(t)
+  const file = join(w.dir.dir, 'sessions', `${w.pid}.json`)
+  const entry = JSON.parse(readFileSync(file, 'utf8'))
+  await writeFile(file, JSON.stringify({ ...entry, procStart: ` ${entry.procStart.replace(/ /g, '  ')} ` }))
+  assert.equal((await sendKeysToSession([w.dir], w.sid, 'hello', free)).ok, true)
+  await settle()
+  assert.equal(w.typed(), 'hello\r')
+})
+
+test('★ where a session outlives nyan-team: a Mac as it is; elsewhere only with a scope of its own', () => {
+  assert.equal(outlivesUs('darwin'), true)
+  assert.equal(outlivesUs('linux'), hasOwnScope())
+})
+
 test('★★ no view can be opened: no-relay (the caller goes to the inbox), never a throw', { skip }, async (t) => {
   const w = await world(t)
   process.env.NYAN_REMOTE_CLAUDE_BIN = join(w.base, 'missing')
@@ -125,4 +141,25 @@ test("★ a view ending late does not take back another one's announcement", { s
   process.kill(Number(spawnSync('pgrep', ['-f', `bg_view.py --pid ${w.pid} `], { encoding: 'utf8' }).stdout.trim()))
   await settle(1500)
   assert.equal(readFileSync(pane, 'utf8'), other)
+})
+
+test('★ the command that opens a background session on the PC (its id is known only to its own profile)', () => {
+  const home = '/home/user'
+  assert.equal(attachCommand('1a2b3c4d', undefined, home), 'claude attach 1a2b3c4d')
+  assert.equal(attachCommand('1a2b3c4d', '/home/user/.claude-b', home), 'CLAUDE_CONFIG_DIR=~/.claude-b claude attach 1a2b3c4d')
+  assert.equal(attachCommand('1a2b3c4d', '/srv/claude', home), 'CLAUDE_CONFIG_DIR=/srv/claude claude attach 1a2b3c4d')
+  // ⚠️ It is pasted into a shell: anything unusual is quoted, and an id in another form is not shown at all
+  assert.equal(attachCommand('1a2b3c4d', "/home/user/my $(x) o'c", home), "CLAUDE_CONFIG_DIR='/home/user/my $(x) o'\\''c' claude attach 1a2b3c4d")
+  for (const bad of [undefined, '', '1a2b3c4', '1a2b3c4d; id', '-x']) assert.equal(attachCommand(bad, undefined, home), undefined)
+})
+
+test('★ the pasted command names the right directory and runs `claude attach`', { skip: spawnSync('bash', ['--version']).status !== 0 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'nyan-attach-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  await writeFile(join(home, 'claude'), '#!/bin/sh\nprintf "%s|%s" "$CLAUDE_CONFIG_DIR" "$*"\n', { mode: 0o755 })
+  for (const dir of [join(home, '.claude-b'), join(home, "it's $(touch no) `x`")]) {
+    const r = spawnSync('bash', ['-c', attachCommand('1a2b3c4d', dir, home)!], { cwd: home, env: { HOME: home, PATH: `${home}:/usr/bin:/bin` }, encoding: 'utf8' })
+    assert.equal(r.stdout, `${dir}|attach 1a2b3c4d`)
+  }
+  assert.equal(existsSync(join(home, 'no')), false)
 })

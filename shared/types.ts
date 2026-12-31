@@ -76,6 +76,8 @@ export interface SessionSummary {
   live: boolean
   /** ★ A background session (`claude --bg`): it has no window on the PC (2026-12-30). Only on live rows */
   background?: true
+  /** ★ The command that opens this background session in a terminal on the PC (2026-12-31). Shown to be copied, never run by us */
+  attach?: string
   permissionMode?: string
   gitBranch?: string
   /** Claude Code version (taken from transcript records) */

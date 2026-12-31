@@ -11,7 +11,7 @@ import { stopBackground, type BackgroundRef } from '../claude/background.ts'
 import { discoverConfigDirs } from '../claude/configDirs.ts'
 import { failureMessage, validateText } from '../claude/inbox.ts'
 import { commandMessage, dismissDialog, scanPanes, serializeBySession, type DismissFailure } from '../claude/keys.ts'
-import { aliveProcStartFreshSync } from '../claude/sessionIndex.ts'
+import { aliveProcStartFreshSync, sameProcStart } from '../claude/sessionIndex.ts'
 import { startAccounts, startSession, startUnavailable, type StartFailure, type StartUnavailable } from '../claude/start.ts'
 import { config } from '../config.ts'
 import { broadcast } from '../events.ts'
@@ -115,7 +115,11 @@ export async function endBackground(sessionId: string, stop: (bg: BackgroundRef)
   const first = await find()
   if (!first) return undefined
   // ⚠️ Not in the index the second time is not "ended": the CLI may be rewriting its entry right then (codex review)
-  const running = (): boolean => aliveProcStartFreshSync(first.pid) === first.procStart
+  // ⚠️ `sameProcStart`: a Mac's index pads a single-digit day (`background.ts`)
+  const running = (): boolean => {
+    const now = aliveProcStartFreshSync(first.pid)
+    return typeof now === 'string' && sameProcStart(now, first.procStart)
+  }
   return serializeBySession(sessionId, async () => endNow(sessionId, (await find()) ?? (running() ? first : undefined), stop))
 }
 

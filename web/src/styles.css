@@ -969,6 +969,14 @@ button.plain.wide {
   font-size: 0.76rem;
 }
 
+/* ⚠️ A long path must wrap, never widen the page */
+.threadhead .attachline code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
 .thread {
   display: flex;
   flex-direction: column;

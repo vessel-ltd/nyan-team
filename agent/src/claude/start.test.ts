@@ -157,9 +157,9 @@ test('★★ the failure is told apart, and the log never has the text', async (
   assert.ok(lines.length > 0 && !lines.join().includes('secret'))
 })
 
-test('★★★ claudeArgs: the permission mode is always default, and nothing of the text is an option', () => {
+test('★★★ claudeArgs: the permission mode is always auto (never one that skips every check), and nothing of the text is an option', () => {
   const a = claudeArgs('x')
-  assert.equal(a[a.indexOf('--permission-mode') + 1], 'default')
+  assert.equal(a[a.indexOf('--permission-mode') + 1], 'auto')
   assert.ok(!a.some((x) => /dangerously|bypass/.test(x)))
   assert.deepEqual(a.slice(-2), ['--', 'x'])
 })

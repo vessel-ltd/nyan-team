@@ -15,7 +15,7 @@ import { noteHook } from './hookState.ts'
 //    So here we check the return of `collectSessions` (= the value the API returns as is and the screen reads).
 // ⚠️ To be treated as a live session, it uses **our own pid and the /proc starttime**.
 
-async function fixture(status: string, waitingFor?: string) {
+async function fixture(status: string, waitingFor?: string, kind = 'interactive') {
   const root = await mkdtemp(join(tmpdir(), 'nyan-remote-waitingfor-'))
   const dir = join(root, '.claude-test')
   const projectsDir = join(dir, 'projects')
@@ -35,7 +35,8 @@ async function fixture(status: string, waitingFor?: string) {
       cwd: '/tmp/proj',
       status,
       ...(waitingFor !== undefined && { waitingFor }),
-      kind: 'interactive',
+      kind,
+      jobId: '1a2b3c4d',
     }),
   )
   // transcript (one line is enough to read. It is live, so it passes the minimum-size limit)
@@ -93,4 +94,14 @@ test('★★ no reason attached when the CLI is not waiting (when waiting came f
   assert.ok(s)
   assert.equal(s.status, 'waiting', 'precondition: our verdict is needs-attention')
   assert.equal(s.waitingFor, undefined, 'the CLI is not waiting, so no reason is attached')
+})
+
+test('★ a background session carries the command that opens it on the PC; one opened there does not', async (t) => {
+  for (const kind of ['bg', 'interactive']) {
+    const { dirs, sessionId, root } = await fixture('idle', undefined, kind)
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const s = (await collectSessions(dirs, 10)).sessions.find((x) => x.sessionId === sessionId)
+    assert.ok(s)
+    assert.equal(s.attach, kind === 'bg' ? `CLAUDE_CONFIG_DIR=${dirs[0]!.dir} claude attach 1a2b3c4d` : undefined)
+  }
 })

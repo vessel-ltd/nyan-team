@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { hhmm, hhmmss } from './time.ts'
+import { setLang } from '../../shared/i18n.ts'
+import { hhmm, hhmmss, relativeTime } from './time.ts'
 
 // ★★ What this test protects:
 //
@@ -67,4 +68,17 @@ test('hhmm / hhmmss: empty string for empty or broken input (never "Invalid Date
   assert.equal(hhmm('これは時刻ではない'), '')
   assert.equal(hhmmss(undefined), '')
   assert.equal(hhmmss('2026-13-45T99:99:99Z'), '')
+})
+
+test('★ relativeTime: something that just happened is never in the future (the list clock moves every 30 s / 2026-12-31)', (t) => {
+  t.after(() => setLang('ja'))
+  setLang('en')
+  const now = Date.parse(UTC_0030)
+  const at = (sec: number): string => new Date(now + sec * 1000).toISOString()
+  assert.equal(relativeTime(at(29), now), relativeTime(at(0), now))
+  assert.equal(relativeTime(at(3600), now), 'now')
+  assert.equal(relativeTime(at(-20), now), '20 seconds ago')
+  assert.equal(relativeTime(at(-180), now), '3 minutes ago')
+  assert.equal(relativeTime(at(-7200), now), '2 hours ago')
+  assert.equal(relativeTime('not a date', now), '—')
 })

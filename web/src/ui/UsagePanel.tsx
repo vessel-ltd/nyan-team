@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { t } from '../../../shared/i18n.ts'
 import type { Transport } from '../transport/index.ts'
-import { relativeTime } from './SessionList.tsx'
+import { relativeTime } from '../time.ts'
 import { limitWindowOf } from '../../../shared/usageLimit.ts'
 import {
   canDraw,

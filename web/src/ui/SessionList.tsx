@@ -4,7 +4,8 @@ import { teamChip } from './team.ts'
 import { ctxText, formatTokens, modelText } from './tokens.ts'
 import { sessionHash } from '../route.ts'
 import { statusView } from './status.ts'
-import { currentLang, t } from '../../../shared/i18n.ts'
+import { relativeTime } from '../time.ts'
+import { t } from '../../../shared/i18n.ts'
 import { accountLabel } from './agentText.ts'
 import { isCodex } from './tool.ts'
 
@@ -12,29 +13,6 @@ import { isCodex } from './tool.ts'
 //   ⚠️ `.tsx` cannot be imported from `node:test` (`ERR_UNKNOWN_FILE_EXTENSION`), so
 //      **anything to be checked by machine goes in `.ts`** (2026-08-18).
 export { statusView } from './status.ts'
-
-// ★ Built once per language (⚠️ do not decide the language at module top level = frozen to the startup language)
-const rtfs = new Map<string, Intl.RelativeTimeFormat>()
-function rtfFor(lang: string): Intl.RelativeTimeFormat {
-  let f = rtfs.get(lang)
-  if (!f) {
-    f = new Intl.RelativeTimeFormat(lang, { numeric: 'auto' })
-    rtfs.set(lang, f)
-  }
-  return f
-}
-
-export function relativeTime(iso: string, now = Date.now()): string {
-  const at = Date.parse(iso)
-  if (Number.isNaN(at)) return '—'
-  const rtf = rtfFor(currentLang())
-  const sec = Math.round((at - now) / 1000)
-  const abs = Math.abs(sec)
-  if (abs < 60) return rtf.format(sec, 'second')
-  if (abs < 3600) return rtf.format(Math.round(sec / 60), 'minute')
-  if (abs < 86400) return rtf.format(Math.round(sec / 3600), 'hour')
-  return rtf.format(Math.round(sec / 86400), 'day')
-}
 
 export function SessionList({
   sessions,

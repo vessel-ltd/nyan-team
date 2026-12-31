@@ -147,7 +147,7 @@ export function helpDetail() {
 
   すぐに効きます（再起動は要りません・承認待ちも消えません）。最初はオンです。
   オンの間は、登録済みのスマホから、この PC でいつでも作業を始められます。
-  Linux と WSL（systemd 254 以上）だけです。mac ではまだ使えません。
+  mac と、systemd 254 以上の Linux・WSL で使えます。
 `,
       `nyan new-session [on|off] — whether the phone can start new sessions here
 
@@ -157,7 +157,7 @@ export function helpDetail() {
 
   It takes effect at once (no restart, no approval is lost). It is on by default.
   While it is on, a paired phone can start work on this PC at any time.
-  Linux and WSL (systemd 254 or later) only. Not on a Mac yet.
+  Works on a Mac, and on Linux and WSL with systemd 254 or later.
 `,
     ),
     team: t(
@@ -698,6 +698,28 @@ async function update(args) {
   return 0
 }
 
+/**
+ * ★ The relay line of `nyan status`: what the running agent says about the link (2026-12-31).
+ * ⚠️ It used to be the last [relay] line of the log: a phone that was refused afterwards made a working link look broken.
+ *    Now that line is shown only when the agent does not answer, and as what it is. ⚠️ Pure.
+ */
+export function relayStatusText(relay, recent) {
+  const lines = recent.filter((l) => l.includes('[relay]')).map((l) => l.replace(/^.*\[relay\]\s*/, ''))
+  if (!relay) {
+    const last = lines.at(-1)
+    return last ? t(`agent が答えません（最後のログ: ${last}）`, `the agent does not answer (last log line: ${last})`) : t('agent が答えません（ログにもまだ出ていません）', 'the agent does not answer (nothing in the logs yet)')
+  }
+  const why = relay.lastError ? t(`（${relay.lastError}）`, ` (${relay.lastError})`) : ''
+  if (relay.state === 'open') {
+    const url = lines.map((l) => /wss?:\/\/\S+/.exec(l)?.[0]).filter(Boolean).at(-1)
+    return t('つながっています', 'connected') + (url ? ` (${url})` : '')
+  }
+  // ⚠️ `stopped`: the agent is shutting down
+  if (relay.state === 'stopped') return t(`止まっています${why}`, `stopped${why}`)
+  if (relay.state === 'off') return t(`使っていません${why}`, `not in use${why}`)
+  return t(`つながっていません・つなぎ直しています${why}`, `not connected, trying again${why}`)
+}
+
 async function status() {
   const kind = serviceKind(platform(), homedir())
   console.log(t(`版:         ${versionOf(ROOT)}`, `Version:    ${versionOf(ROOT)}`))
@@ -712,15 +734,18 @@ async function status() {
     const state = String(r.stdout).match(/state = (\S+)/)?.[1]
     console.log(t(`動いているか: ${state ?? '不明'}`, `Running:    ${state ?? 'unknown'}`))
   }
-  // ★ For the relay, print "the last line of that kind" in the affirmative (never cut by line count / CLAUDE.md §2)
   const recent = recentLogLines(kind, homedir())
-  const relay = recent.filter((l) => l.includes('[relay]')).at(-1)
-  console.log(`relay:      ${relay ? relay.replace(/^.*\[relay\]\s*/, '') : t('（ログにまだ出ていません）', '(not in the logs yet)')}`)
+  // ★ Ask the agent of the service, not one this shell's environment points at (as `nyan new-session` does / codex review)
+  const sd = await updateStateDir(process.env, homedir())
+  if (!sd.problem) process.env.NYAN_REMOTE_STATE_DIR = sd.dir
+  const { stateDir } = await import('../agent/src/state.ts')
+  const health = await agentHealth(stateDir(), 5000)
+  console.log(`relay:      ${relayStatusText(health?.relay, recent)}`)
   // ⚠️ Loaded only here: every other command (uninstall, help…) must not depend on the agent's sources being there
   const { inspectConfig } = await import('../agent/src/config.ts')
   for (const line of codexStatusLines(await inspectConfig(), recent)) console.log(line)
   const { statusLine } = await import('./new-session.mjs')
-  console.log(await statusLine())
+  console.log(await statusLine(health))
   for (const line of await typingStatusLines(homedir())) console.log(line)
   return 0
 }

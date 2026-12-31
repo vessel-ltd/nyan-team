@@ -1162,6 +1162,10 @@ export function Thread({
           },
         ]
       : []),
+    // ★ The command itself is at the top of the thread, out of sight in a long one (`AttachLine`)
+    ...(session?.live && session.attach
+      ? [{ label: t('🖥 PC で開く方法', '🖥 Open on the PC'), onClick: () => topRef.current?.scrollIntoView({ behavior: 'smooth' }) }]
+      : []),
     { label: t('↑ 一番上へ', '↑ To top'), onClick: () => topRef.current?.scrollIntoView({ behavior: 'smooth' }) },
   ]
 
@@ -1201,6 +1205,8 @@ export function Thread({
             <span>{sessionId}</span>
           )}
         </div>
+        {/* ★ A background session has no window on the PC: how to open one there (2026-12-31 / asked by its first user) */}
+        {session?.live && session.attach ? <AttachLine command={session.attach} /> : null}
       </div>
 
       {error ? <p class="notice bad">{error}</p> : null}
@@ -1751,6 +1757,29 @@ function Folded({
           <span class="more">{extra}</span>
         </button>
       )}
+    </div>
+  )
+}
+
+/** ★ The command that opens this session on the PC, with a copy button. The agent wrote it; it is only shown */
+function AttachLine({ command }: { command: string }) {
+  const [copied, setCopied] = useState('')
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(command)
+      setCopied(t('コピーしました', 'Copied'))
+    } catch {
+      setCopied(t('コピーできませんでした（長押しで選んでください）', 'Could not copy (long-press to select it)'))
+    }
+  }
+  return (
+    <div class="sub attachline">
+      <span>{t('PC で開く:', 'Open on the PC:')}</span>
+      <code>{command}</code>
+      <button class="plain tiny" onClick={() => void copy()}>
+        {t('コピー', 'Copy')}
+      </button>
+      {copied ? <span role="status">{copied}</span> : null}
     </div>
   )
 }

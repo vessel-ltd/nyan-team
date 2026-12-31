@@ -5,6 +5,7 @@ import type { ConfigDir } from './configDirs.ts'
 // ★ The main path is sessions/<pid>.json (sessionIndex.ts).
 //   agents --json is called inside as a fallback for old CLIs without an index (§9.1)
 import { liveSessions } from './sessionIndex.ts'
+import { attachCommand, configDirVar } from './background.ts'
 import { hooksFor, type SessionHooks } from './hookState.ts'
 import { listPending } from '../permission.ts'
 import { readTranscriptMeta } from './transcript.ts'
@@ -61,6 +62,7 @@ export async function collectSessions(dirs: ConfigDir[], maxPerAccount: number):
       }
     })
 
+    const inside = live.agents.some((a) => a.kind === 'bg') ? await configDirVar(dir.dir) : undefined
     let count = 0
     for (const meta of metas) {
       if (!meta) continue
@@ -78,6 +80,7 @@ export async function collectSessions(dirs: ConfigDir[], maxPerAccount: number):
         pendingSessions.has(meta.sessionId),
       )
       // ★ A live session's model, effort and context % (its status line), else the model from the transcript
+      const attach = isLive && agent?.kind === 'bg' ? attachCommand(agent.jobId, inside) : undefined
       const line = isLive ? await readSessionLine(meta.sessionId) : undefined
       const model = isLive ? (line?.model ?? meta.model) : undefined
       sessions.push({
@@ -102,6 +105,7 @@ export async function collectSessions(dirs: ConfigDir[], maxPerAccount: number):
           : {}),
         live: isLive,
         ...(isLive && agent?.kind === 'bg' ? { background: true as const } : {}),
+        ...(attach ? { attach } : {}),
         permissionMode: meta.permissionMode,
         gitBranch: meta.gitBranch,
         cliVersion: meta.cliVersion,

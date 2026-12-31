@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import type { Identity } from '../auth.ts'
 import { folderId, startUnavailable } from '../claude/start.ts'
@@ -103,6 +104,10 @@ test('★★ endBackground: only a background session, by its own id', async (t)
   assert.equal(await endBackground('E', stop), true)
   assert.deepEqual(stopped, ['1a2b3c4d'])
   assert.equal(await status(endBackground('E', async () => false)), 502)
+  // ★ Written with other spacing, as a Mac does on days 1-9 (`sameProcStart`)
+  const file = join(w.dir, 'sessions', `${process.pid}.json`)
+  const entry = JSON.parse(readFileSync(file, 'utf8'))
+  await writeFile(file, JSON.stringify({ ...entry, procStart: ` ${entry.procStart} ` }))
   // ⚠️ Its index entry vanished between the two looks, but it still runs ⇒ stopped, not reported as ended
   const index = join(w.dir, 'sessions', `${process.pid}.json`)
   const { serializeBySession } = await import('../claude/keys.ts')

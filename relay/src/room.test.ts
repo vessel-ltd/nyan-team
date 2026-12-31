@@ -2187,7 +2187,8 @@ test('★★ PC lines checked at once cannot take more PC places than there are'
     await prove(r, d, pc)
   })
   // ★ All three are waiting for the ledger before any answer comes back
-  for (let i = 0; i < 200 && gates.length < 3; i++) await new Promise((ok) => setImmediate(ok))
+  // ⚠️ By time, not by a number of turns: the proofs are computed on other threads, and on a busy PC 200 turns were over first
+  for (const until = Date.now() + 5000; gates.length < 3 && Date.now() < until; ) await new Promise((ok) => setImmediate(ok))
   assert.equal(gates.length, 3, 'the three checks did not overlap')
   for (const ok of gates) ok()
   await Promise.all(proofs)

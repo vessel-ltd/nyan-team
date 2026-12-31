@@ -50,9 +50,10 @@ What each route relies on, so you can pick the one that fits your machine:
   The hooks are installed for one port: if you move the agent to another port, hooks left pointing at the old one
   keep sending the token there while the agent runs elsewhere (`hooks/notify.sh` defaults to 7777 unless
   `NYAN_REMOTE_HOOK_URL` is set).
-- **Starting sessions from the phone is on by default** (Linux and WSL, from 1.0.17). Turn it off on a PC with
+- **Starting sessions from the phone is on by default** (Linux and WSL from 1.0.17, macOS from 1.0.18). Turn it off on a PC with
   `nyan new-session off`; the phone cannot turn it on again. While it is on, whoever holds a paired, unlocked phone can start Claude Code on that PC at any time, in the folders you already
-  trust there and with approvals on (which that phone can also answer).
+  trust there. They start in Claude Code's auto mode: what it considers safe runs without asking, and that phone can answer
+  what it does ask.
 - **Anything running as your own OS user is trusted.** It can already run Claude Code and read your sessions.
   The hook token in `~/.nyan-remote/` (readable only by you) can pair a phone, so treat it like a key to your sessions.
 

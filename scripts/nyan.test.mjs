@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { cliShim, commandElsewhere, installCli, isOurs, removeCli } from './lib/cli.mjs'
-import { ACCOUNT_COMMANDS, afterPullArgv, cliLang, codexStatusLines, DISTRIBUTION_ORIGIN, helpDetail, helpText, main, PASSTHROUGH, pendingDecision, ROOT, restartArgv, updatePlan, updateStateDir, versionOf, wantsHelp } from './nyan.mjs'
+import { ACCOUNT_COMMANDS, afterPullArgv, cliLang, codexStatusLines, DISTRIBUTION_ORIGIN, helpDetail, helpText, main, PASSTHROUGH, pendingDecision, ROOT, restartArgv, updatePlan, updateStateDir, versionOf, wantsHelp, relayStatusText } from './nyan.mjs'
 import { setLang } from '../shared/i18n.ts'
 
 test('★★ update: installer machines always pass "the install location" to install.sh (machine C), starting from home', () => {
@@ -421,4 +421,18 @@ test('★★ update: the state directory comes from the service unit, not the sh
   assert.deepEqual(used, ['/home/user/my'])
   const none = mkdtempSync(join(tmpdir(), 'nyan-sd-'))
   assert.deepEqual(await updateStateDir({}, none, () => assert.fail('asked systemd without our unit'), () => assert.fail('no service: nothing to compare')), { dir: join(none, '.nyan-remote') })
+})
+
+test('★ nyan status: the relay line is the state the agent reports, not the last log line (2026-12-31)', () => {
+  setLang('en')
+  const log = ['x [relay] Opening the relay link: wss://relay.example.com', 'x [relay] Connected: wss://relay.example.com', 'x [relay] Rejected handshake (#1): Device is not registered']
+  // A phone refused after connecting used to be all that was shown
+  assert.equal(relayStatusText({ state: 'open', attempts: 0 }, log), 'connected (wss://relay.example.com)')
+  assert.equal(relayStatusText({ state: 'open', attempts: 0 }, []), 'connected')
+  assert.match(relayStatusText({ state: 'waiting', attempts: 3, lastError: 'timed out' }, log), /^not connected, trying again \(timed out\)$/)
+  assert.match(relayStatusText({ state: 'connecting', attempts: 0 }, log), /^not connected/)
+  assert.equal(relayStatusText({ state: 'off', attempts: 0 }, []), 'not in use')
+  // ⚠️ No answer is never shown as connected
+  assert.match(relayStatusText(undefined, log), /does not answer \(last log line: Rejected/)
+  assert.match(relayStatusText(undefined, []), /does not answer/)
 })
