@@ -102,6 +102,8 @@ test('★★★ not shown for sessions that cannot take keystrokes (no button th
     // ⚠️ Inbox only ⇒ the agent always refuses with `no-relay` (codex low #1)
     assert.equal(commandView(live({ sendRoute: 'inbox' }), id, 'ready', ALL).show, false, `${id}: shown for inbox`)
     assert.equal(commandView(live({ sendRoute: 'keys' }), id, 'ready', ALL).show, true, `${id}: not shown for keys`)
+    // ★ A background session ends without keystrokes (`claude stop`): that one, also while stuck on a dialog
+    assert.equal(commandView(live({ sendRoute: 'inbox', background: true }), id, 'ready', ALL).show, id === 'exit', `${id}: background`)
   }
 })
 
@@ -113,6 +115,12 @@ test('★★★ the confirmation heading includes the target name (do not let a 
   const anon = confirmTitle('exit', undefined)
   assert.equal(anon, COMMAND_UI.exit.title)
   assert.ok(!anon.includes('undefined'), anon)
+})
+
+test('★ ending a background session types nothing: no warning about a draft on the PC (2026-12-31)', () => {
+  assert.equal(confirmNote('exit', live({ background: true }) as SessionSummary), undefined)
+  assert.ok(confirmNote('compact', live({ background: true }) as SessionSummary))
+  assert.ok(confirmNote('exit', live({}) as SessionSummary))
 })
 
 test('★ shown whenever alive, regardless of status (refusing is the agent\'s job)', () => {

@@ -58,13 +58,15 @@ export interface CommandUi {
  * ⚠️ "The draft is sent along too" is irrelevant for `clear` (it sends nothing).
  *    ⇒ Showing the same note everywhere means **nobody reads it**.
  */
-export function confirmNote(kind: ConfirmKind, session: Pick<SessionSummary, 'tool'> | undefined): string | undefined {
+export function confirmNote(kind: ConfirmKind, session: Pick<SessionSummary, 'tool' | 'background'> | undefined): string | undefined {
   // ⚠️ Only operations that send text to the TUI via keystrokes are subject to "the draft is sent along too".
   //    `clear` sends nothing / `auto-approve` **uses not a single keystroke** (it goes through the approval hook)
   // ★ A Codex row is compacted by its daemon: nothing is typed on the PC (`agent/src/routes/command.ts`)
   if (isCodex(session)) return undefined
   // ★ An agy row: the agent reads the input box and refuses while a draft is there (`compactAgy` / docs/AGY.md §12)
   if (session?.tool === 'agy') return undefined
+  // ★ A background session is ended with `claude stop`: nothing is typed
+  if (kind === 'exit' && session?.background) return undefined
   return kind === 'clear' || kind === 'auto-approve' ? undefined : t(DRAFT_WARNING, DRAFT_WARNING_EN)
 }
 
@@ -378,7 +380,8 @@ export function commandView(
   //   `sendRoute:'inbox'` = no keystroke target = the agent **always refuses with `no-relay`**.
   //  ★ "Stop" (`stop.ts`) is not hidden by state **because it is an emergency action**;
   //     this one is not an emergency, so **not showing it is correct** (there is a reason not to align the rules).
-  if (session.sendRoute !== 'keys') return { show: false, disabled: true, label: ui.label }
+  // ★ Ending a background session needs no keystrokes (`claude stop`): also while it is stuck on a dialog (2026-12-30)
+  if (session.sendRoute !== 'keys' && !(id === 'exit' && session.background)) return { show: false, disabled: true, label: ui.label }
   if (phase === 'sending') return { show: true, disabled: true, label: `${ui.label}…` }
   return { show: true, disabled: false, label: ui.label }
 }

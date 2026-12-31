@@ -37,6 +37,19 @@ test('★★ sessions that get a frame show it with a reason', () => {
   assert.ok(m.text.includes(m.label) && m.text.includes(m.note), m.text)
 })
 
+test('★★ a background session has no screen on the PC: do not send the person there (2026-12-31)', () => {
+  const reasons: (KeysUnavailable | undefined)[] = [undefined, 'no-relay', 'broken', 'waiting']
+  for (const keysReason of reasons) {
+    const m = sendMark({ ...base, sendRoute: 'inbox', ...(keysReason ? { keysReason } : {}), background: true })
+    assert.ok(m, `${keysReason}: silent about the wrapper`)
+    assert.ok(!/PC/.test(m.text), m.text)
+    assert.equal(m.note.length > 0, keysReason === 'waiting', `${keysReason}: ${m.note}`)
+  }
+  assert.match(sendMark({ ...base, sendRoute: 'inbox', keysReason: 'waiting' })?.note ?? '', /PC/)
+  const thread = readFileSync(new URL('./Thread.tsx', import.meta.url), 'utf8')
+  assert.match(thread, /<Permissions [^>]*background=\{session\?\.background === true\}/, 'the card note does not know it is a background session')
+})
+
 test('★ nothing for sessions without a mark (old agent / not alive)', () => {
   // ⚠️ Old agents do not return `sendRoute`. **Do not assert what we do not know**
   assert.equal(sendMark(base), null)

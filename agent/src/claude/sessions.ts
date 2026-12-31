@@ -101,6 +101,7 @@ export async function collectSessions(dirs: ConfigDir[], maxPerAccount: number):
           ? { waitingFor: agent.waitingFor }
           : {}),
         live: isLive,
+        ...(isLive && agent?.kind === 'bg' ? { background: true as const } : {}),
         permissionMode: meta.permissionMode,
         gitBranch: meta.gitBranch,
         cliVersion: meta.cliVersion,

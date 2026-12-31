@@ -62,6 +62,28 @@ export interface Config {
    * `homes`: Codex homes to watch (absolute paths). Absent = `$CODEX_HOME` or `~/.codex`.
    */
   codex?: CodexConfig
+  /**
+   * ★★ Starting sessions from the phone (2026-12-30 / `claude/start.ts`). **Off unless `enabled` is true.**
+   * ⚠️⚠️ On, a phone paired with this PC can work on it at any time, not only while a session is open here.
+   *    ⇒ Only this file turns it on; no endpoint does.
+   */
+  start?: StartConfig
+}
+
+export interface StartConfig {
+  enabled?: boolean
+  /** Given to Claude Code as `--mcp-config` (absolute path), for people whose own alias passes one */
+  mcpConfig?: string
+}
+
+export function validateStartConfig(v: unknown): string | null {
+  if (v === undefined) return null
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return 'start がオブジェクトではありません'
+  const o = v as Record<string, unknown>
+  if (o['enabled'] !== undefined && typeof o['enabled'] !== 'boolean') return 'start.enabled が true / false ではありません'
+  const mcp = o['mcpConfig']
+  if (mcp !== undefined && (typeof mcp !== 'string' || !mcp.startsWith('/') || mcp.includes('\0'))) return 'start.mcpConfig が絶対パスではありません'
+  return null
 }
 
 export interface CodexConfig {
@@ -199,7 +221,7 @@ export function validateConfig(stored: Partial<Config>): string | null {
   }
   const codex = validateCodexConfig(o['codex'])
   if (codex) return codex
-  return null
+  return validateStartConfig(o['start'])
 }
 
 function applyPortEnv(cfg: Config): void {

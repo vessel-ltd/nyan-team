@@ -109,7 +109,22 @@ export interface SendMark {
  */
 export function sendMark(session: SessionSummary | undefined): SendMark | null {
   if (!session || session.sendRoute !== 'inbox') return null
-  const note = session.keysReason ? KEYS_REASON_TEXT[session.keysReason] : ''
+  const note = session.background ? backgroundNote(session.keysReason) : session.keysReason ? KEYS_REASON_TEXT[session.keysReason] : ''
   const label = t('⚠ 送ると英文の枠が付きます', '⚠ Sending adds an English wrapper')
   return { label, note, text: note ? t(`${label}。${note}`, `${label}. ${note}`) : label }
+}
+
+/**
+ * ★ A background session (`claude --bg`) has no window on the PC: never point there (2026-12-31).
+ * ⚠️ `waiting` is not only an approval (the rewind screen too): do not promise a card to answer.
+ */
+function backgroundNote(reason: KeysUnavailable | undefined): string {
+  if (reason === 'waiting') {
+    return t(
+      'このセッションで承認や質問などの画面が開いています（閉じると枠なしで届きます）',
+      'This session has an approval, a question or another dialog open (once it closes, messages arrive without the wrapper)',
+    )
+  }
+  // ⚠️ These two say "reopen it in a new window on the PC"
+  return !reason || reason === 'no-relay' || reason === 'broken' ? '' : KEYS_REASON_TEXT[reason]
 }

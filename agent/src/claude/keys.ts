@@ -35,6 +35,7 @@ import {
 } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
 import { readJsonFile, stateDir } from '../state.ts'
+import { JOB_ID, openView, type BackgroundRef } from './background.ts'
 import type { ConfigDir } from './configDirs.ts'
 import { aliveProcStartFreshSync, aliveProcStartSync, readIndexEntriesDetailed, sameProcStart } from './sessionIndex.ts'
 
@@ -168,6 +169,14 @@ export interface PaneTarget {
    *   long text typed as a paste. Absent = not seen (an older relay, or the mode is off) ⇒ long texts are refused.
    */
   paste?: boolean
+  /** ★ A background session: its keystrokes go through a terminal nobody sees (`openView`), opened when needed */
+  bg?: BackgroundRef
+}
+
+/** ★ Why keystrokes cannot reach a session. `bg`: a background one, so a terminal can be opened for it */
+export interface PaneRefusal {
+  reason: PaneFailure
+  bg?: BackgroundRef
 }
 
 /** `~/.nyan-remote/panes/<pid>.json` (written by `scripts/relay.py`) */
@@ -382,11 +391,13 @@ export interface PaneEvidence {
    * ⚠️ Dead ones and pid-reused ones are excluded (they would muddy the count).
    */
   livePids: Set<number>
+  /** ★ It is a background session (`claude --bg`) */
+  bg?: BackgroundRef
 }
 
 export interface PaneScan {
   /** sessionId → keystroke target or reason. ⚠️ **Sessions that are not alive are not included** */
-  bySession: Map<string, PaneTarget | { reason: PaneFailure }>
+  bySession: Map<string, PaneTarget | PaneRefusal>
   /** ★ Number of index entries that could not be read (counted so we never conclude "not there") */
   skipped: number
 }
@@ -397,16 +408,17 @@ export interface PaneScan {
  * ⚠️ This is the only decision. `findPane` (keystroke target) and the list marker **always go through this**
  *    (when `npm run keys` had its own implementation, it disagreed with the real one in 6 cases).
  */
-export function resolvePane(e: PaneEvidence): PaneTarget | { reason: PaneFailure } | undefined {
+export function resolvePane(e: PaneEvidence): PaneTarget | PaneRefusal | undefined {
   // ★★ **Refuse first even if a target was found** (cannot decide which window it goes to / codex medium #1)
   if (e.livePids.size > 1) return { reason: 'ambiguous' }
   if (e.found.length > 1) return { reason: 'ambiguous' }
   if (e.found.length === 1) return e.found[0]!
   // ★ Report an open dialog before "broken"
-  if (e.waiting) return { reason: 'waiting' }
+  const bg = e.bg ? { bg: e.bg } : {}
+  if (e.waiting) return { reason: 'waiting', ...bg }
   if (e.broken) return { reason: 'broken' }
   if (e.unverified) return { reason: 'unverified' }
-  if (e.sawSession) return { reason: 'no-relay' }
+  if (e.sawSession) return { reason: 'no-relay', ...bg }
   return undefined // ★ that session was not in the index (the caller looks at skipped to decide)
 }
 
@@ -481,6 +493,10 @@ export async function scanPanes(
       //   far more likely "leftover + pid reuse". ⚠️ Measure before changing this.
       e.livePids.add(entry.pid)
       e.sawSession = true
+      const bg: BackgroundRef | undefined =
+        entry.kind === 'bg' && entry.jobId !== undefined && JOB_ID.test(entry.jobId) && entry.procStart !== undefined
+          ? { jobId: entry.jobId, pid: entry.pid, procStart: entry.procStart, configDir: dir.dir } : undefined
+      if (bg) e.bg = bg
       // ★★★ If the CLI is showing a dialog and waiting for a person, do not type (added 2026-08-23).
       //
       // ⚠️⚠️ The approval hook (`hasPendingApproval`) only sees **tool-call approvals**.
@@ -520,11 +536,12 @@ export async function scanPanes(
         ...(entry.status === 'busy' ? { busy: true } : {}),
         // ⚠️ Only the literal `true` (anything else is "not seen")
         ...(rec.value.paste === true ? { paste: true } : {}),
+        ...(bg ? { bg } : {}),
       })
     }
   }
 
-  const bySession = new Map<string, PaneTarget | { reason: PaneFailure }>()
+  const bySession = new Map<string, PaneTarget | PaneRefusal>()
   for (const [id, e] of evidence) {
     const r = resolvePane(e)
     if (r) bySession.set(id, r)
@@ -541,6 +558,10 @@ export async function scanPanes(
  * ⚠️ **Always cross-check procStart** (the index, `/proc` and the announcement).
  *    Never type into something we cannot confirm (typing into a reused pid is the worst case).
  * ★ The decision itself goes through **the same function** as `scanPanes` (`resolvePane`).
+ *
+ * ★★ A background session (`claude --bg` / 2026-12-30) has no terminal of its own: one nobody sees is opened for it
+ *    here, right before sending, and the session is looked up again. ⚠️ Not while a dialog is open (`waiting` stays a
+ *    refusal; closing the dialog is its own endpoint / `dismissDialog`).
  */
 export async function findPane(
   dirs: ConfigDir[],
@@ -549,10 +570,18 @@ export async function findPane(
   //    ★ The list (`scanPanes` default) and cleanup (`sweepPanes`) keep the cache:
   //      the list calls it per entry so it is heavy, and cleanup with a stale answer only errs toward "keep, do not delete".
   aliveProcStart: (pid: number) => string | null | undefined = aliveProcStartFreshSync,
+  /** ⚠️ Replaced in tests only */
+  open: (bg: BackgroundRef) => Promise<string | undefined> = openView,
 ): Promise<PaneTarget | { reason: PaneFailure }> {
-  const scan = await scanPanes(dirs, aliveProcStart, sessionId)
-  const hit = scan.bySession.get(sessionId)
-  if (hit) return hit
+  let scan = await scanPanes(dirs, aliveProcStart, sessionId)
+  let hit = scan.bySession.get(sessionId)
+  // ★ Also when one is announced already: `open` keeps it open, and replaces one that is no longer ours
+  if (hit?.bg && (!('reason' in hit) || hit.reason === 'no-relay')) {
+    if (!(await open(hit.bg))) return { reason: 'no-relay' }
+    scan = await scanPanes(dirs, aliveProcStart, sessionId)
+    hit = scan.bySession.get(sessionId)
+  }
+  if (hit) return 'reason' in hit ? { reason: hit.reason } : hit
   // ⚠️ While some index entries were unreadable, do not conclude "not there" (it may be found on the next pass)
   if (scan.skipped > 0) return { reason: 'unverified' }
   return { reason: 'not-found' }
@@ -1198,6 +1227,52 @@ async function sendControlOnce(
     }
   }
   return res
+}
+
+/* ==================== Closing a dialog of a background session ==================== */
+
+export type DismissFailure = 'pending-approval' | 'not-waiting' | 'unreachable' | 'too-soon'
+
+/**
+ * ★★ Close the dialog a **background** session is stuck on, with one ESC (2026-12-30).
+ *
+ * Why: an approval can be answered from the phone for 24 hours, and not after the agent restarted. On the PC's screen it
+ *   can still be answered; a background session has no screen, so it stayed stuck. ESC refuses the tool (it never
+ *   allows anything) and the person can write again.
+ * ⚠️⚠️ Only for background sessions: for one on the PC's screen the dialog is there to be answered.
+ * ⚠️⚠️ Never while the phone has a card for it (ESC would refuse behind the card's back).
+ * ⚠️ Only while the index says `waiting`, looked at again right before the key: ESC in an ordinary session stops the
+ *    turn, and two in a row open "go back to a message". The interval is shared with "stop" for the same reason.
+ */
+export async function dismissDialog(
+  dirs: ConfigDir[],
+  sessionId: string,
+  ctx: KeysContext,
+  /** ⚠️ Replaced in tests only */
+  open: (bg: BackgroundRef) => Promise<string | undefined> = openView,
+): Promise<{ ok: true } | { ok: false; reason: DismissFailure }> {
+  return serializeBySession(sessionId, async () => {
+    const pending = (): boolean => ctx.hasPendingApproval() === true
+    const waiting = async (): Promise<BackgroundRef | undefined> => {
+      const hit = (await scanPanes(dirs, aliveProcStartFreshSync, sessionId)).bySession.get(sessionId)
+      return hit && 'reason' in hit && hit.reason === 'waiting' ? hit.bg : undefined
+    }
+    if (pending()) return { ok: false, reason: 'pending-approval' }
+    const key = controlKeyOf('escape', sessionId)
+    const prev = lastControlAt.get(key)
+    if (prev !== undefined && Date.now() - prev < CONTROL_COOLDOWNS.escape) return { ok: false, reason: 'too-soon' }
+    const bg = await waiting()
+    if (!bg) return { ok: false, reason: 'not-waiting' }
+    const socket = await open(bg)
+    if (!socket) return { ok: false, reason: 'unreachable' }
+    const still = await waiting()
+    if (still?.pid !== bg.pid || still.procStart !== bg.procStart) return { ok: false, reason: 'not-waiting' }
+    const res = await writeControl(socket, CONTROL_KEYS.escape, { beforeWrite: pending })
+    await noteControl(sessionId, 'escape', res.reason)
+    if (!res.ok) return { ok: false, reason: res.reason === 'pending-approval' ? 'pending-approval' : 'unreachable' }
+    lastControlAt.set(key, Date.now())
+    return { ok: true }
+  })
 }
 
 /* ==================== Table slash commands (`/compact` / `/exit`) ==================== */

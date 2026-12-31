@@ -195,6 +195,7 @@ export function Thread({
    * ⚠️ `running` prevents double taps (the last line of defence is the agent's 1.5 seconds).
    */
   const [confirm, setConfirm] = useState<CommandTarget>()
+  const [dismissing, setDismissing] = useState(false)
   /** ★ A team control waiting for its confirmation, with the session it was pressed on */
   const [teamConfirm, setTeamConfirm] = useState<{ item: TeamMenuItem; sessionId: string; teamId: string | undefined }>()
   /** ★ The picker for members on another PC: the lead session and team at the moment of pressing */
@@ -1028,6 +1029,21 @@ export function Thread({
     }
   }
 
+  /** ★ Close the dialog a background session is stuck on. ⚠️ The destination is the session at the moment of pressing */
+  const runDismiss = async (target: string): Promise<void> => {
+    setDismissing(true)
+    setNote(undefined)
+    try {
+      await transport.dismissDialog(target)
+      setNote({ bad: false, text: t('閉じる合図を送りました。続きの指示を送れます', 'Sent the signal to close it. You can send the next instruction') })
+      onToggled?.()
+    } catch (err) {
+      setNote({ bad: true, text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setDismissing(false)
+    }
+  }
+
   const runCommand = async (target: CommandTarget): Promise<void> => {
     // ⚠️ The destination is **the value at the moment of pressing** (`target`). Do not re-read the current `sessionId`
     //    (re-reading it would swap destinations if `key` is ever removed)
@@ -1230,7 +1246,7 @@ export function Thread({
              sending an instruction stacked optimistic entries below and counted as "visible",
              and no signal appeared even when the cards scrolled away upward (codex round 3, medium #2) */}
       <div ref={permsRef} class="permswrap">
-        <Permissions items={permissions} onAnswer={onAnswer} inThread />
+        <Permissions items={permissions} onAnswer={onAnswer} inThread background={session?.background === true} />
         <SignInLinks items={signIns} onSubmit={onSignIn} />
       </div>
 
@@ -1254,7 +1270,18 @@ export function Thread({
           )}
         </p>
       ) : null}
-      {showNoAnswerable ? (
+      {showNoAnswerable && session?.background && agentFeatures?.includes('dismiss-dialog') ? (
+        /* ★ A background session has no screen on the PC: say what can be done from here (2026-12-30 / `dismissDialog`) */
+        <div class="notice warn">
+          {t(
+            'このセッションは承認か質問で止まっていますが、ここからはもう答えられません（24時間を過ぎた・nyan-team を再起動した、など）。閉じると「断った」扱いになり、続きの指示を送れます。',
+            'This session is stopped on an approval or a question that can no longer be answered from here (over 24 hours old, or nyan-team restarted). Closing it counts as “denied”; you can then send the next instruction.',
+          )}
+          <button class="plain wide" disabled={dismissing} onClick={() => void runDismiss(here.sessionId)}>
+            {dismissing ? t('閉じています…', 'Closing…') : t('断って閉じる', 'Deny and close')}
+          </button>
+        </div>
+      ) : showNoAnswerable ? (
         <p class="notice warn">
           {/* ★ A Codex row: the causes are not Claude's (no hook; a restarted agent gets the cards back by joining again).
               ⚠️ Say only what we see — no card here — and name what the phone never shows (`approvals.ts` rule 2 /

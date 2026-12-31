@@ -113,6 +113,7 @@ function isApi(pathname) {
     pathname === '/events' ||
     pathname === '/hook' ||
     pathname === '/peers' ||
+    pathname === '/start' ||
     pathname.startsWith('/sessions') ||
     pathname.startsWith('/permission') ||
     pathname.startsWith('/push') ||

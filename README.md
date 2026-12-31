@@ -444,6 +444,34 @@ Measured on the author's setup (3 machines, a full working day): the Durable Obj
 
 ---
 
+## Starting a session from the phone
+
+Off by default. Turn it on for a PC by adding this to its `~/.nyan-remote/config.json` and restarting the agent
+(`systemctl --user restart nyan-remote`):
+
+```json
+{ "start": { "enabled": true } }
+```
+
+A **New session** button then appears above the list: pick the PC, the profile and a folder, and write the first
+instruction. Claude Code itself runs the session in the background (`claude --bg`), so no window opens on the PC; there
+you can open it from `claude agents` in that folder. From the phone it works like any other session, and **End session**
+stops it.
+
+**Before you turn it on:** without it, a stolen unlocked phone can only act on sessions that are open on the PC. With it,
+that phone can start work on the PC at any time. Revoke a lost phone with `nyan devices`.
+
+- Only folders where you already accepted Claude Code's trust prompt on that PC can be picked. The phone cannot send a path.
+- Sessions always start in the normal permission mode: approvals come to the phone as usual.
+- The agent's log says which phone started one, and never what you wrote.
+- Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later). Not on macOS yet, and Claude Code only.
+- Your shell's aliases and functions for `claude` are not used (your `PATH` and variables are). If yours passes an MCP
+  configuration, name the file: `{ "start": { "enabled": true, "mcpConfig": "/absolute/path.json" } }`.
+- An approval can be answered from the phone for 24 hours, and not after the agent restarts. For these sessions the phone
+  then offers **Deny and close**, and you can write the instruction again.
+
+---
+
 ## Codex sessions
 
 nyan-team also shows your [OpenAI Codex CLI](https://github.com/openai/codex) sessions in the same list. You see each

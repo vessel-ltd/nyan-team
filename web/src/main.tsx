@@ -48,6 +48,8 @@ import { isPollDue, notePoll, POLL_TICK_MS, type PollState } from './ui/pollPlan
 import { focusOpenView, followRoute, splitLayout, useRevealCurrentRow, useWide, watchDialogs, type CurrentRow, type OpenView } from './ui/layout.ts'
 import { PushPanel, type PushSummary } from './ui/PushPanel.tsx'
 import { pushBadge } from './ui/pushState.ts'
+import { NewSession } from './ui/NewSession.tsx'
+import { startHosts } from './ui/newSession.ts'
 import { SessionList } from './ui/SessionList.tsx'
 import { peerHosts, peerPcOf } from './ui/teamPeer.ts'
 import { Thread } from './ui/Thread.tsx'
@@ -294,6 +296,10 @@ function App() {
     setStates((prev) => syncEndpointStates(prev, endpoints, emptyState))
   }, [endpoints])
   const [now, setNow] = useState(Date.now())
+  /** ★ The "New session" dialog is open */
+  const [creating, setCreating] = useState(false)
+  /** ★ The session just started and its PC: known before its row is in the list (without it the thread asked the first PC) */
+  const [justStarted, setJustStarted] = useState<{ sessionId: string; endpointId: string }>()
   const [loading, setLoading] = useState(true)
   /**
    * Whether history is open. **Collapsed by default** (rarely viewed, so it shouldn't take list space).
@@ -823,7 +829,7 @@ function App() {
     const autoEndpoint = autoApproveMarks.find((m) => m.sessionId === openSessionId)?.endpointId
     const transport =
       transports.find(
-        (t) => t.endpoint.id === (owner?.endpoint.id ?? permEndpoint ?? autoEndpoint),
+        (t) => t.endpoint.id === (owner?.endpoint.id ?? permEndpoint ?? autoEndpoint ?? (justStarted?.sessionId === openSessionId ? justStarted?.endpointId : undefined)),
       ) ?? transports[0]!
     // ⚠️ The row shown uses **the same priority** as `pickOwner` (live first). Written separately,
     //    it becomes "the owner is B but the row shown is A's old history"
@@ -930,6 +936,7 @@ function App() {
   }
 
   const current = currentRow
+  const hosts = startHosts(all, transports)
   // ★ Two panes only: the open thread's row comes into view in the list once it exists, and stays there while the list
   //   is still arriving, until the user moves the list (`useRevealCurrentRow`)
   const currentKey = current ? `${current.machine}/${current.account}/${current.sessionId}` : ''
@@ -968,6 +975,26 @@ function App() {
           ) : null}
         </button>
       </header>
+
+      {/* ★ Start a session (2026-12-30): only while a PC that allows it is reachable (`ui/newSession.ts`) */}
+      {hosts.length > 0 ? (
+        <button class="plain wide" onClick={() => setCreating(true)}>
+          {t('＋ 新しいセッション', '+ New session')}
+        </button>
+      ) : null}
+      {creating ? (
+        <NewSession
+          hosts={hosts}
+          onCancel={() => setCreating(false)}
+          onStarted={(host, sessionId) => {
+            setCreating(false)
+            void refresh(new Set([host.endpointId]))
+            if (!sessionId) return
+            setJustStarted({ sessionId, endpointId: host.endpointId })
+            goSession(sessionId)
+          }}
+        />
+      ) : null}
 
       {errors.map((s) => (
         <p key={s.endpoint.id} class="notice bad">

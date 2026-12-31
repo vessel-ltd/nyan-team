@@ -87,6 +87,7 @@ export function Permissions({
   items,
   onAnswer,
   inThread = false,
+  background = false,
 }: {
   items: (PermissionRequest & { endpointId: string })[]
   onAnswer: (
@@ -106,6 +107,8 @@ export function Permissions({
   ) => Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }>
   /** Whether it is shown at the bottom of the thread (the same placement as Claude's Android app) */
   inThread?: boolean
+  /** ★ A background session (`claude --bg`): there is no window on the PC to point at (2026-12-31) */
+  background?: boolean
 }) {
   const [busy, setBusy] = useState<string>()
   const [msg, setMsg] = useState<Record<string, string>>({})
@@ -473,6 +476,16 @@ export function Permissions({
           ? t(
               'バックグラウンドのエージェントからの要求は、PCの画面に出ないことがあります（ここで答えるのが確実です）。',
               'Requests from background agents may not appear on the PC screen (answering here is the sure way).',
+            )
+          : background && items.some((p) => p.needsPc)
+          ? t(
+              'このセッションは PC に窓がありません。PC で答えるときは claude agents で開きます。',
+              'This session has no window on the PC. To answer on the PC, open it from claude agents.',
+            )
+          : background
+          ? t(
+              'このセッションは PC に窓がありません。ここで答えてください（PC で答えるときは claude agents で開きます）。',
+              'This session has no window on the PC. Answer here (to answer on the PC, open it from claude agents).',
             )
           : items.some((p) => p.needsPc)
           ? t('PCの画面にも同じ確認が出ています。', 'The same prompt is also shown on the PC screen.')

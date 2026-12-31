@@ -2293,6 +2293,49 @@ input.urlinput {
   font-weight: 600;
 }
 
+.notice > button.plain.wide {
+  min-height: 44px;
+  margin: 10px 0 0;
+}
+
+/* ★ Start a session from the phone (`NewSession.tsx`). ⚠️ 16px in the fields: iOS zooms in on anything smaller */
+.newsession {
+  max-width: 26rem;
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
+.newsession label {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 0;
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+
+.newsession select,
+.newsession textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 16px;
+}
+
+.newsession textarea {
+  resize: vertical;
+}
+
+.newsession .notice {
+  margin: 10px 0 0;
+}
+
 /* ★ Teams across PCs: pick sessions on another PC (docs/TEAM.md §12 / `TeamPeerPicker.tsx`) */
 .peerpick {
   max-width: 26rem;

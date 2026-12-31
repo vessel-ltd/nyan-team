@@ -29,8 +29,10 @@ import type {
   UsageLimitResult,
   UsageResponse,
   SessionsPage,
+  StartOptions,
+  StartResult,
 } from '../../../shared/types.ts'
-import { sendTimeoutMs, UPLOAD_CHUNK_TIMEOUT_MS, type UploadFinishResult, type UploadStartResult } from '../../../shared/types.ts'
+import { START_WAIT_MS, sendTimeoutMs, UPLOAD_CHUNK_TIMEOUT_MS, type UploadFinishResult, type UploadStartResult } from '../../../shared/types.ts'
 import type { AgentEndpoint } from '../endpoints.ts'
 import { httpWire } from './http.ts'
 import type { LogQuery, PeerInviteBody, TeamAction, TeamAddPeersBody, Transport } from './index.ts'
@@ -252,6 +254,19 @@ export class AgentTransport implements Transport {
   /** ★ Clear the PC's input box (Ctrl-U). ⚠️ **No body** (the bytes sent are in the agent's table) */
   clearInput(sessionId: string): Promise<InterruptResult> {
     return this.post<InterruptResult>(`/sessions/${encodeURIComponent(sessionId)}/clear`)
+  }
+
+  dismissDialog(sessionId: string): Promise<{ ok: true; at: string }> {
+    return this.post<{ ok: true; at: string }>(`/sessions/${encodeURIComponent(sessionId)}/dismiss`)
+  }
+
+  startOptions(): Promise<StartOptions> {
+    return this.get<StartOptions>('/start')
+  }
+
+  startSession(body: { tool: 'claude'; account: string; folder: string; text: string }): Promise<StartResult> {
+    // ★ Longer than the PC takes at most: "timed out" for one that started invites a second one
+    return this.#call<StartResult>('POST', '/start', { ...body }, START_WAIT_MS)
   }
 
   /** ★ A team control. ⚠️ Only a name from a fixed set picks the route (never a path from elsewhere); no body */

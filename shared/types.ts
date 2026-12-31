@@ -74,6 +74,8 @@ export interface SessionSummary {
   waitingFor?: string
   /** Whether the process is alive (was it in claude agents --json) */
   live: boolean
+  /** ★ A background session (`claude --bg`): it has no window on the PC (2026-12-30). Only on live rows */
+  background?: true
   permissionMode?: string
   gitBranch?: string
   /** Claude Code version (taken from transcript records) */
@@ -272,6 +274,13 @@ export interface SignInLink {
 }
 
 export type AgentFeature =
+  /**
+   * ★ `GET` / `POST /start`: a session can be started from the phone (2026-12-30).
+   * ⚠️ Present only while the PC's config.json turns it on and the PC can do it.
+   */
+  | 'start-session'
+  /** ★ `POST /sessions/:id/dismiss` (close the dialog a background session is stuck on / 2026-12-30) */
+  | 'dismiss-dialog'
   /** `POST /permission/sign-in` (the address pasted back for a `SignInLink`) */
   | 'sign-in-link'
   /** `POST /sessions/:id/command` (slash commands from the table) */
@@ -1457,6 +1466,33 @@ export interface CommandResult {
   at: string
   id: CommandId
 }
+
+/* ---- Starting a session from the phone (`GET` / `POST /start` / 2026-12-30) ---- */
+
+export interface StartFolder {
+  /** ⚠️ What the phone sends back (never the path) */
+  id: string
+  name: string
+  /** For display (`~/…`) */
+  path: string
+  lastUsed?: string
+}
+export interface StartAccount {
+  account: string
+  login?: string
+  folders: StartFolder[]
+}
+export interface StartOptions {
+  tools: { tool: 'claude'; accounts: StartAccount[] }[]
+}
+export interface StartResult {
+  ok: true
+  at: string
+  /** Absent when it started but is not in the list yet */
+  sessionId?: string
+}
+/** ★ The phone waits longer than the PC takes at most (its login shell, then the CLI) */
+export const START_WAIT_MS = 30_000
 
 export interface InterruptResult {
   ok: true

@@ -32,6 +32,8 @@ import type {
   HandshakeResult,
   PairResult,
   RevokeResult,
+  StartOptions,
+  StartResult,
 } from '../../../shared/types.ts'
 import { endpointRoute, type AgentEndpoint } from '../endpoints.ts'
 import { idbKeyStore, loadIdentity } from '../identity.ts'
@@ -174,6 +176,12 @@ export interface Transport {
    *    stopping `/compact` leaves `/compact` there, and the next keystrokes get concatenated with it.
    */
   clearInput(sessionId: string): Promise<InterruptResult>
+  /** ★ Close the dialog a background session is stuck on (2026-12-30). ⚠️ No body: the key is the agent's */
+  dismissDialog(sessionId: string): Promise<{ ok: true; at: string }>
+  /** ★ What a new session can be started with on this PC (`start-session`) */
+  startOptions(): Promise<StartOptions>
+  /** ★ Start one. ⚠️ `folder` is an id from `startOptions`, never a path */
+  startSession(body: { tool: 'claude'; account: string; folder: string; text: string }): Promise<StartResult>
   /**
    * ★ The phone's team controls (2026-11-29 / docs/TEAM.md §11 / `team-controls`). Each names the **session** the user
    *   acted on (the agent finds its team): the lead's team ends, or the member leaves.

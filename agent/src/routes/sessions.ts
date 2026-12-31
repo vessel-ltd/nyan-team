@@ -76,6 +76,8 @@ export function markSend(list: SessionSummary[], scan: PaneScan): SessionSummary
     if (!s.live) return s
     const hit = scan.bySession.get(s.sessionId)
     if (hit && !('reason' in hit)) return { ...s, sendRoute: 'keys' as const }
+    // ★ A background session: a terminal nobody sees is opened when something is sent (`findPane`)
+    if (hit && 'reason' in hit && hit.reason === 'no-relay' && hit.bg) return { ...s, sendRoute: 'keys' as const }
     // ⚠️ Not in the scan = unknown. If the index could not be read, do not conclude it is "absent"
     const reason = hit ? hit.reason : scan.skipped > 0 ? ('unverified' as const) : ('not-found' as const)
     return { ...s, sendRoute: 'inbox' as const, keysReason: reason }

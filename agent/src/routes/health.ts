@@ -11,6 +11,7 @@ import { describeAccounts } from '../claude/sessions.ts'
 import { machineName } from '../machine.ts'
 import { codexEnabled, codexHealth } from '../codex/run.ts'
 import { peerPlan } from '../teamPeer.ts'
+import { startUnavailable } from '../claude/start.ts'
 
 /**
  * ★★ Features this agent has. **When you add an endpoint, add it here too.**
@@ -47,6 +48,8 @@ export const AGENT_FEATURES: AgentFeature[] = [
   'usage-limit',
   // ★ `POST /permission/sign-in` (an MCP sign-in finished on the phone / 2026-12-28 / `claude/signInLink.ts`)
   'sign-in-link',
+  // ★ `POST /sessions/:id/dismiss` (a background session stuck on a dialog / 2026-12-30 / `routes/start.ts`)
+  'dismiss-dialog',
 ]
 
 export async function health(): Promise<AgentHealth> {
@@ -64,6 +67,8 @@ export async function health(): Promise<AgentHealth> {
     features: [
       ...AGENT_FEATURES,
       ...(codexEnabled() ? (['codex-sessions', 'codex-log-follow', 'codex-send', 'codex-auto-approve', 'codex-interrupt', 'codex-compact'] as const) : []),
+      // ★ `GET` / `POST /start`: only while it is on in config.json and this PC can do it (`claude/start.ts`)
+      ...(startUnavailable() === undefined ? (['start-session'] as const) : []),
       'agy-log-follow',
       'agy-send',
       'agy-interrupt',

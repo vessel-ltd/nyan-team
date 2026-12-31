@@ -25,6 +25,9 @@ export const REASON_EN: Readonly<Record<string, string>> = {
   'maxSessionsPerAccount が正の数ではありません': 'maxSessionsPerAccount is not a positive number',
   'relayUrl が文字列ではありません': 'relayUrl is not a string',
   'port が正の整数ではありません': 'port is not a positive integer',
+  'start がオブジェクトではありません': 'start is not an object',
+  'start.enabled が true / false ではありません': 'start.enabled is not true / false',
+  'start.mcpConfig が絶対パスではありません': 'start.mcpConfig is not an absolute path',
   // `structureProblem` of each state file (autoApprove / devices / deviceKey)
   '知らない版です': 'unknown version',
   'entries がありません': 'entries is missing',

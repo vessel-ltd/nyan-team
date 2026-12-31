@@ -163,6 +163,8 @@ test('★★★ feature flags correspond to the endpoints actually registered', 
     // ★ Usage limit lines (2026-12-01): drawn with POST; read in `GET /usage`
     'usage-limit': '/usage/limit',
     'sign-in-link': '/permission/sign-in',
+    // ★ Close the dialog a background session is stuck on (2026-12-30)
+    'dismiss-dialog': '/sessions/x/dismiss',
   }
   const METHOD: Record<string, string> = { 'log-follow': 'GET', usage: 'GET', 'usage-history': 'GET' }
   for (const feature of AGENT_FEATURES) {

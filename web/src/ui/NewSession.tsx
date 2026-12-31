@@ -1,0 +1,140 @@
+// ★ Start a session from the phone: PC → profile → folder → the first instruction (2026-12-30).
+//   The decisions are in `ui/newSession.ts`; what may be started is decided on the PC.
+import { useEffect, useState } from 'preact/hooks'
+import type { StartAccount } from '../../../shared/types.ts'
+import { t } from '../../../shared/i18n.ts'
+import { firstAccount, folderLabel, startTextProblem, type StartHost } from './newSession.ts'
+
+export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[]; onCancel: () => void; onStarted: (host: StartHost, sessionId: string | undefined) => void }) {
+  const [hostId, setHostId] = useState(hosts[0]?.endpointId)
+  // ⚠️ Never another PC in place of the one picked (the choices below are that PC's)
+  const host = hosts.find((h) => h.endpointId === hostId)
+  const [accounts, setAccounts] = useState<StartAccount[]>()
+  const [account, setAccount] = useState<string>()
+  const [folder, setFolder] = useState<string>()
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+
+  const pick = (a: StartAccount | undefined): void => {
+    setAccount(a?.account)
+    setFolder(a?.folders[0]?.id)
+  }
+  /** ⚠️ In the same step as the PC changes: what was picked on one PC must never go to another (codex review) */
+  const pickHost = (id: string): void => {
+    setHostId(id)
+    setAccounts(undefined)
+    pick(undefined)
+    setError(undefined)
+  }
+  useEffect(() => {
+    let stale = false
+    if (!host) return
+    host.transport.startOptions().then(
+      (o) => {
+        if (stale) return
+        const list = o.tools.find((x) => x.tool === 'claude')?.accounts ?? []
+        setAccounts(list)
+        pick(firstAccount(list))
+      },
+      (e: unknown) => {
+        if (!stale) setError(e instanceof Error ? e.message : String(e))
+      },
+    )
+    return () => {
+      stale = true
+    }
+    // ⚠️ By the PC only: the list refreshes every few seconds and must not reset what was picked
+  }, [hostId])
+
+  const chosen = accounts?.find((a) => a.account === account)
+  const problem = startTextProblem(text, host?.features ?? [])
+  const start = async (): Promise<void> => {
+    if (!host || !account || !folder || busy) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      const res = await host.transport.startSession({ tool: 'claude', account, folder, text: text.trim() })
+      onStarted(host, res.sessionId)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setBusy(false)
+    }
+  }
+  const title = t('新しいセッション', 'New session')
+  return (
+    // ⚠️ A tap outside closes it only while nothing is written (and not while starting: it would go on unseen)
+    <div class="confirmwrap" role="dialog" aria-modal="true" aria-label={title} onClick={busy || text.trim() !== '' ? undefined : onCancel}>
+      <div class="confirmbox newsession" onClick={(e) => e.stopPropagation()}>
+        <h2 class="confirmtitle">{title}</h2>
+        {hosts.length > 1 || !host ? (
+          <label>
+            <span>PC</span>
+            <select value={hostId} disabled={busy} onChange={(e) => pickHost(e.currentTarget.value)}>
+              {!host ? <option value={hostId}>{t('（いま繋がっていません）', '(not connected now)')}</option> : null}
+              {hosts.map((h) => (
+                <option key={h.endpointId} value={h.endpointId}>
+                  {h.machine}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {accounts === undefined && !error ? <p class="confirmnote">{t('読み込み中…', 'Loading…')}</p> : null}
+        {accounts?.length === 0 ? (
+          <p class="confirmnote">
+            {t(
+              '選べるフォルダがありません。PC のフォルダで一度 claude を起動して「信頼する」を選ぶと、ここに出ます。',
+              'No folder to pick. Run claude once in a folder on the PC and accept the trust prompt; it then shows up here.',
+            )}
+          </p>
+        ) : null}
+        {accounts && chosen ? (
+          <>
+            <label>
+              <span>{t('アカウント', 'Profile')}</span>
+              <select value={account} disabled={busy} onChange={(e) => pick(accounts.find((a) => a.account === e.currentTarget.value))}>
+                {accounts.map((a) => (
+                  <option key={a.account} value={a.account}>
+                    {a.login ? `${a.account}（${a.login}）` : a.account}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>{t('フォルダ', 'Folder')}</span>
+              <select value={folder} disabled={busy} onChange={(e) => setFolder(e.currentTarget.value)}>
+                {chosen.folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {folderLabel(f)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>{t('最初の指示', 'First instruction')}</span>
+              <textarea rows={4} value={text} disabled={busy} onInput={(e) => setText(e.currentTarget.value)} />
+            </label>
+          </>
+        ) : null}
+        {problem ? <p class="notice warn">{problem}</p> : null}
+        {error ? (
+          <p class="notice bad" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <p class="confirmnote">
+          {t('PC に窓は開きません。PC で開くときは、そのフォルダで claude agents から選びます。', 'No window opens on the PC. To open it there, pick it in claude agents.')}
+        </p>
+        <div class="confirmbtns">
+          <button class="plain" disabled={busy} onClick={onCancel}>
+            {t('やめる', 'Cancel')}
+          </button>
+          <button class="primary" disabled={busy || !host || !folder || problem !== undefined} onClick={() => void start()}>
+            {busy ? t('始めています…', 'Starting…') : t('始める', 'Start')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

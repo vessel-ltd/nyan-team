@@ -804,6 +804,15 @@ def register(child_pid: int, sock_path: str, screen: bool = False, tail: bool = 
         return None
 
 
+def _announces(reg_path: str, sock_path: str) -> bool:
+    """Whether the announcement there is the one for this socket"""
+    try:
+        with open(reg_path, encoding="utf-8") as f:
+            return json.load(f).get("socket") == sock_path
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 # ★ Where the refusal record goes (decided by `register`. ⚠️ nothing is recorded if registration failed)
 _REJECT_PATH: str | None = None
 _REJECT_COUNT = 0
@@ -956,6 +965,9 @@ def main() -> int:
     #    both hold. **Never remove it here.**
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--sock")
+    # ★ Announce as this process instead of the child (2026-12-30 / `scripts/bg_view.py`): the child is `claude attach`,
+    #   but the session the agent looks up is the background one it shows
+    ap.add_argument("--pane-pid", type=int)
     ap.add_argument("-h", "--help", action="store_true")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     args = ap.parse_args()
@@ -1111,7 +1123,7 @@ def main() -> int:
         view = viewer_for(cmd[0], *(winsize_of(get_winsize(STDOUT)) or (24, 80)))
         #   ⚠️ Not with a socket path of one's own choice: another relay, an older one, may listen there by the time the
         #      agent asks, and would type the request
-        reg_path = register(pid, sock_path, isinstance(view, Screen), isinstance(view, Tail) and not args.sock)
+        reg_path = register(args.pane_pid or pid, sock_path, isinstance(view, Screen), isinstance(view, Tail) and not args.sock)
         if reg_path:
             global _REJECT_PATH
             _REJECT_PATH = rejected_path_for(reg_path)
@@ -1382,13 +1394,19 @@ def main() -> int:
         # ⚠️ Leaking this **returns the user's shell broken** (echo disappears)
         try:
             termios.tcsetattr(STDIN, termios.TCSADRAIN, saved)
-        except OSError:
+        except (OSError, termios.error):
+            # ⚠️ `termios.error` is not an OSError: with the terminal gone (its window was closed) it left this block
+            #    here, and the announcement and the socket stayed behind (measured 2026-12-30)
             pass
         os.set_blocking(STDIN, True)
         signal.set_wakeup_fd(-1)
         for conn in conns:
             conn.close()
         listener.close()
+        # ★ `--pane-pid`: the announcement is under a pid that is not our child, so another relay may have taken it over
+        #   (a new hidden terminal for the same session): only our own is taken back
+        if args.pane_pid and reg_path and not _announces(reg_path, sock_path):
+            reg_path = None
         for path in (sock_path, reg_path, _REJECT_PATH):
             if path:
                 try:

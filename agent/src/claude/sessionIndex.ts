@@ -41,6 +41,8 @@ export interface IndexEntry {
   procStart?: string
   /** UNIX socket for dropping messages into a live session (§9.7) */
   messagingSocketPath?: string
+  /** ★ A background session's id for `claude attach` / `claude stop` (`kind: "bg"` / 2026-12-30) */
+  jobId?: string
 }
 
 export interface IndexResult extends LiveResult {
@@ -76,6 +78,7 @@ export function parseIndexEntry(raw: unknown): IndexEntry | null {
     // Treat procStart as a string even if written as a number (string equality is enough for comparison)
     procStart: str(o['procStart']) ?? (num(o['procStart']) !== undefined ? String(o['procStart']) : undefined),
     messagingSocketPath: str(o['messagingSocketPath']),
+    jobId: str(o['jobId']),
   }
 }
 

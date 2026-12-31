@@ -36,6 +36,7 @@ import { codexCompact, codexLists } from '../codex/run.ts'
 import { AGY_SEND_REFUSAL, compactAgy } from '../agy/keys.ts'
 import { AGY_PREFIX, conversationOf } from '../agy/sessions.ts'
 import { agyInTime } from './interrupt.ts'
+import { endBackground } from './start.ts'
 
 /**
  * Failure category → HTTP. ★ It is a `Record<CommandFailure, number>`, so **a new reason fails the type check**.
@@ -161,6 +162,14 @@ export async function sessionCommand(ctx: Ctx): Promise<CommandResult> {
   // ★ An agy conversation: `/compact` typed through its relay; `undefined` = not an agy row
   const viaAgy = await agyCommand(sessionId, id)
   if (viaAgy) return viaAgy
+
+  // ★ A background session ends with `claude stop`: `/exit` typed into its terminal does not end it
+  if (id === 'exit' && (await endBackground(sessionId))) {
+    const at = new Date().toISOString()
+    broadcast({ type: 'sessions-changed', at })
+    console.log(`[command] ended background session=${sessionId.slice(0, 8)}`)
+    return { ok: true, at, id }
+  }
 
   const dirs = await discoverConfigDirs(config().configDirs)
   const res = await sendCommandToSession(dirs, sessionId, id, {

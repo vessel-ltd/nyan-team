@@ -17,6 +17,7 @@ import { peers } from './peers.ts'
 import { permissionAnswer, permissionRequest, permissions, permissionSignIn } from './permission.ts'
 import { pushStatus, pushSubscribe, pushTest, pushUnsubscribe } from './push.ts'
 import { sessionFollow, sessionLog, sessions } from './sessions.ts'
+import { sessionDismiss, startOptions, startRoute } from './start.ts'
 import { uploadRoutes } from './uploads.ts'
 
 export function buildRouter(): Router {
@@ -47,6 +48,11 @@ export function buildRouter(): Router {
   //   ⚠️⚠️ Free text never runs them (text starting with `/` `!` is refused / keys.ts `sanitizeForKeys`)
   // ★ agy rows are handled inside (`agyCommand`: compact only, never the Claude route / docs/AGY.md §12)
   router.post('/sessions/:id/command', sessionCommand)
+  // ★ Close the dialog a background session is stuck on (one ESC). ⚠️ Takes no body, like stop and clear
+  router.post('/sessions/:id/dismiss', sessionDismiss)
+  // ★★ Start a session from the phone (off unless config.json says so / claude/start.ts). ⚠️ POST only
+  router.get('/start', startOptions)
+  router.post('/start', startRoute)
   // ★ Toggle auto-approve mode (per session, with an expiry / autoApprove.ts).
   //   ⚠️⚠️ **POST only** (with GET, merely getting someone to follow a link could enable auto-approve)
   //   ★ agy too since 2026-11-20 (its cards are answered with keys / `agy/cards.ts` rule 5b; "on" needs a relayed agy)
