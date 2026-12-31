@@ -113,6 +113,11 @@ export interface TeamAddPeersBody {
   peer: PeerPc
   invite: string
   sessions: string[]
+  /**
+   * ★ The session is in no team yet: make it the lead of a new one with these members (`team-peer-create` /
+   *   docs/TEAM.md §12.7). `team` is then an id made up here (`ui/teamPeer.ts` `newTeamId`)
+   */
+  create?: true
 }
 
 export interface Transport {
@@ -194,7 +199,7 @@ export interface Transport {
   peerInvite(body: PeerInviteBody): Promise<{ invite: string }>
   /** ★ On the member PC: give up an invite (the lead's PC refused) */
   peerInviteCancel(invite: string): Promise<{ ok: boolean }>
-  /** ★ On the **lead's PC**: the invited sessions on that PC join the team this session leads */
+  /** ★ On the **lead's PC**: the invited sessions on that PC join the team this session leads (or a new one: `create`) */
   teamAddPeers(sessionId: string, body: TeamAddPeersBody): Promise<{ ok: boolean; members: string[]; told?: boolean }>
   /** Start an SSE subscription and return an unsubscribe function */
   subscribe(on: (event: AgentEvent) => void): () => void

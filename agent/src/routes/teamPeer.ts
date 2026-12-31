@@ -4,6 +4,7 @@
 //   POST /peer-invite              the member PC (B): "let this agent key reach these sessions of mine, for this team"
 //   POST /peer-invite/cancel       B: the phone gave up (the lead's PC refused)
 //   POST /sessions/:id/team/peers  the lead's PC (A): "these sessions on that PC join the team this session leads"
+//                                  (`create: true`: "… and this session, in no team yet, leads them" / §12.7)
 //
 // Between the two agents (`via:'peer'` only — `auth.ts` `isPeerPath`; each names the team, checked against the grant):
 //   on B (asked by A): join · send · read · pending · approve · remove · end · state
@@ -24,7 +25,9 @@ import {
   addRemoteMembers,
   approvalsActive,
   createTeam,
+  createTeamElsewhere,
   leaderLive,
+  leadTaken,
   MAX_TEAM_MEMBERS,
   membershipOf,
   memberNames,
@@ -38,6 +41,7 @@ import {
   type PeerLeader,
   type RemoteMember,
   type Team,
+  type TeamLeader,
   type TeamTool,
 } from '../team.ts'
 import { endTeam, fromPeerPC, leaderSessionNow, noteListed, teamDeps, tellLeader, toolTag } from '../teamHooks.ts'
@@ -61,7 +65,7 @@ import {
 } from '../teamPeer.ts'
 import { addingFor, noteJoined, pruneToRoster, releaseAfterWords, remoteLeft, remotePeers, quietly } from '../teamPeerFlow.ts'
 import { sameProcStart } from '../claude/sessionIndex.ts'
-import { approveOn, bindMember, CREATE_TEXT, grantBaseline, liveRows, pendingOf, readMember, refOf, sendToMember, statusOf, type ApproveBody, type MemberIn } from './team.ts'
+import { approveOn, bindLead, bindMember, CREATE_TEXT, grantBaseline, liveRows, pendingOf, readMember, refOf, sendToMember, statusOf, type ApproveBody, type MemberIn } from './team.ts'
 
 function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined
@@ -144,21 +148,26 @@ const adding = new Map<string, Promise<unknown>>()
 
 /**
  * ★ `POST /sessions/:id/team/peers` on the lead's PC (A): sessions on another PC join the team this session leads.
- *   body: `{ team, peer: { key, relay, machine }, invite, sessions: [ids] }` (the invite the phone just got from B)
+ *   body: `{ team, peer: { key, relay, machine }, invite, sessions: [ids], create? }` (the invite the phone just got from B)
+ *   ★ `create: true` (2026-12-31 / docs/TEAM.md §12.7): the session is in no team yet, and leads a new one with these
+ *     members; `team` is then the id the phone made up for it (B's invite names it before it exists here).
  */
 export async function phoneTeamPeers(ctx: Ctx): Promise<unknown> {
   planOk()
   const id = ctx.params.id
   if (!id) throw new HttpError(400, t('セッションを指定してください', 'Name a session.'))
-  const body = await readJsonBody<{ team?: unknown; peer?: unknown; invite?: unknown; sessions?: unknown }>(ctx.req)
+  const body = await readJsonBody<{ team?: unknown; peer?: unknown; invite?: unknown; sessions?: unknown; create?: unknown }>(ctx.req)
   const shown = str(body.team)
   const invite = str(body.invite)
   if (!shown || !invite) throw new HttpError(400, t('チームと招待を指定してください', 'Name the team and the invite.'))
   const sessions = sessionList(body.sessions)
   const p = await peerOf(typeof body.peer === 'object' && body.peer !== null ? (body.peer as Record<string, unknown>) : {})
   if (!p) throw new HttpError(400, t('メンバーの PC が分かりません（スマホでその PC を relay で登録してください）', 'The members’ PC is unknown (register it on the phone over a relay).'))
+  // ⚠️ Only a plain `true` (anything else present is refused, never read as "add")
+  if (body.create !== undefined && typeof body.create !== 'boolean') throw new HttpError(400, t('指定が正しくありません', 'Not a valid request.'))
+  const act = body.create === true ? createWithPeers : addPeers
   const prev = adding.get(shown) ?? Promise.resolve()
-  const run = prev.catch(() => undefined).then(() => addPeers(ctx, id, shown, invite, sessions, p))
+  const run = prev.catch(() => undefined).then(() => act(ctx, id, shown, invite, sessions, p))
   adding.set(shown, run)
   try {
     return await run
@@ -184,20 +193,81 @@ async function addPeers(ctx: Ctx, sessionId: string, shown: string, invite: stri
   addingFor(team.id, p.fp, 1)
   const g = grantPeer(p, `team:${team.id}`)
   try {
-    return await joinOn(ctx, team, g, p, invite, names)
+    return await joinOn(ctx, { teamId: team.id, leader: team.leader, commit: (members) => (teamById(team.id) === team && addRemoteMembers(team, members) ? team : undefined) }, g, p, invite, names)
   } finally {
     addingFor(team.id, p.fp, -1)
     releaseAfterWords(p.fp, team.id)
   }
 }
 
-async function joinOn(ctx: Ctx, team: Team, g: PeerGrant, p: { fp: string; machine: string }, invite: string, names: string[]): Promise<unknown> {
+/**
+ * ★★ The session is in no team: the phone makes it the lead of a new team whose members are these sessions on another
+ *    PC (2026-12-31 / user request / docs/TEAM.md §12.7).
+ * ★ The person's tap is the approval (the phone can already type into this session and the members').
+ * ⚠️ The team is made only once B has taken the members in, in one step with the last checks (`commit`): nothing here
+ *    changes when B refuses or cannot be reached.
+ */
+async function createWithPeers(ctx: Ctx, sessionId: string, teamId: string, invite: string, sessions: string[], p: NonNullable<Awaited<ReturnType<typeof peerOf>>>): Promise<unknown> {
+  if (!/^[0-9a-f]{8}$/.test(teamId)) throw new HttpError(400, t('チームを指定してください', 'Name the team.'))
+  const row = (await liveRows()).find((r) => r.sessionId === sessionId)
+  if (!row) throw new HttpError(404, t('このセッションはいま動いていません', 'This session is not running now.'))
+  const lead = await bindLead(sessionId, undefined, await discoverConfigDirs(config().configDirs))
+  // ★ Said before the other PC is asked; judged again when the team is made (`commit`)
+  const taken = leadTaken(sessionId)
+  if (taken) throw new HttpError(409, CREATE_TEXT[taken]())
+  if (teamById(teamId)) throw new HttpError(409, t('チームが替わりました。画面を開き直してください', 'The team has changed. Open the screen again.'))
+  // ★ Revoked meanwhile: nothing is granted (as in `addPeers`)
+  if (!requestStillAuthorized(ctx.req)) throw new HttpError(403, t('この端末は失効しています', 'This phone has been revoked.'))
+  const leader = lead.leader(row.account)
+  const names = sessions.map((_, i) => `m${i + 1}`)
+  addingFor(teamId, p.fp, 1)
+  const g = grantPeer(p, `team:${teamId}`)
+  try {
+    return await joinOn(
+      ctx,
+      {
+        teamId,
+        leader,
+        created: true,
+        commit: (members) => {
+          if (!lead.still()) return undefined
+          const r = createTeamElsewhere(leader, teamId, members)
+          return r.ok ? r.team : undefined
+        },
+      },
+      g,
+      p,
+      invite,
+      names,
+    )
+  } finally {
+    addingFor(teamId, p.fp, -1)
+    releaseAfterWords(p.fp, teamId)
+  }
+}
+
+/** ★ How the lead's own tool names the skill */
+function skillName(team: Team): string {
+  return team.leader.tool === 'codex' ? '$nyan-team' : team.leader.tool === 'agy' ? 'nyan-team' : '/nyan-team'
+}
+
+interface JoinPlan {
+  teamId: string
+  leader: TeamLeader
+  /** ★ The team is made by this join (`createWithPeers`) */
+  created?: true
+  /** ★ B took them in: the change here, in one step (⚠️ nothing awaited inside) — or undefined: B lets them go again */
+  commit(members: RemoteMember[]): Team | undefined
+}
+
+async function joinOn(ctx: Ctx, plan: JoinPlan, g: PeerGrant, p: { fp: string; machine: string }, invite: string, names: string[]): Promise<unknown> {
+  const { teamId } = plan
   // ⚠️ On failure: the names B may have taken in are taken out again (its answer may be lost after it did); B's roster
   //    check backs this up
   const rollback = async (): Promise<void> => {
-    await Promise.all(names.map((n) => peerRequest(g, { method: 'POST', path: '/peer/team/remove', body: { team: team.id, boot: BOOT_ID, member: n }, timeoutMs: 10_000 }).catch(() => undefined)))
+    await Promise.all(names.map((n) => peerRequest(g, { method: 'POST', path: '/peer/team/remove', body: { team: teamId, boot: BOOT_ID, member: n }, timeoutMs: 10_000 }).catch(() => undefined)))
   }
-  const l = team.leader
+  const l = plan.leader
   let res: Awaited<ReturnType<typeof peerRequest>>
   try {
     res = await peerRequest(g, {
@@ -206,7 +276,7 @@ async function joinOn(ctx: Ctx, team: Team, g: PeerGrant, p: { fp: string; machi
       timeoutMs: 20_000,
       body: {
         invite,
-        team: team.id,
+        team: teamId,
         boot: BOOT_ID,
         names,
         leader: {
@@ -219,7 +289,7 @@ async function joinOn(ctx: Ctx, team: Team, g: PeerGrant, p: { fp: string; machi
     })
   } catch (err) {
     await rollback()
-    console.log(`[team] add failed team=${team.id} @ ${p.machine}: ${logText(err)} by=${actorOf(ctx.identity)}`)
+    console.log(`[team] add failed team=${teamId} @ ${p.machine}: ${logText(err)} by=${actorOf(ctx.identity)}`)
     throw new HttpError(503, t(`${p.machine} に繋がりません（${err instanceof Error ? err.message : String(err)}）`, `Cannot reach ${p.machine} (${err instanceof Error ? err.message : String(err)}).`))
   }
   const said = typeof res.body === 'object' && res.body !== null ? (res.body as { error?: unknown; members?: unknown; approvalsUntil?: unknown }) : {}
@@ -228,7 +298,7 @@ async function joinOn(ctx: Ctx, team: Team, g: PeerGrant, p: { fp: string; machi
   const untilMs = typeof said.approvalsUntil === 'string' && said.approvalsUntil.length <= 40 ? Date.parse(said.approvalsUntil) : NaN
   const delegated = Number.isFinite(untilMs) ? new Date(untilMs).toISOString() : undefined
   if (res.status !== 200 || !Array.isArray(said.members)) {
-    console.log(`[team] add ${res.status === 200 ? 'failed (bad answer)' : res.status >= 500 ? 'failed' : 'refused'} team=${team.id} @ ${p.machine}: HTTP ${res.status}${typeof said.error === 'string' ? ` ${logText(said.error)}` : ''} by=${actorOf(ctx.identity)}`)
+    console.log(`[team] add ${res.status === 200 ? 'failed (bad answer)' : res.status >= 500 ? 'failed' : 'refused'} team=${teamId} @ ${p.machine}: HTTP ${res.status}${typeof said.error === 'string' ? ` ${logText(said.error)}` : ''} by=${actorOf(ctx.identity)}`)
     throw new HttpError(res.status >= 400 && res.status < 600 ? res.status : 502, typeof said.error === 'string' ? `${p.machine}: ${said.error}` : `${p.machine}: HTTP ${res.status}`)
   }
   const members: RemoteMember[] = []
@@ -245,16 +315,22 @@ async function joinOn(ctx: Ctx, team: Team, g: PeerGrant, p: { fp: string; machi
   // ★★ The phone asking was revoked while B answered (round 1): nothing is added, and B lets the names go
   if (!requestStillAuthorized(ctx.req)) {
     await rollback()
-    console.log(`[team] add dropped team=${team.id} @ ${p.machine}: the phone was revoked meanwhile by=${actorOf(ctx.identity)}`)
+    console.log(`[team] add dropped team=${teamId} @ ${p.machine}: the phone was revoked meanwhile by=${actorOf(ctx.identity)}`)
     throw new HttpError(403, t('この端末は失効しています', 'This phone has been revoked.'))
   }
-  if (members.length !== names.length || teamById(team.id) !== team || !addRemoteMembers(team, members)) {
+  const team = members.length === names.length ? plan.commit(members) : undefined
+  if (!team) {
     await rollback()
-    console.log(`[team] add dropped team=${team.id} @ ${p.machine}: the team changed or the answer did not match by=${actorOf(ctx.identity)}`)
-    throw new HttpError(409, t('チームが変わったので、追加をやめました。画面を開き直してください', 'The team changed, so nothing was added. Open the screen again.'))
+    console.log(`[team] add dropped team=${teamId} @ ${p.machine}: the team changed or the answer did not match by=${actorOf(ctx.identity)}`)
+    throw new HttpError(
+      409,
+      plan.created
+        ? t('このセッションが変わったか、ほかのチームに入ったので、チームは作りませんでした。画面を開き直してください', 'This session changed or joined a team meanwhile, so no team was made. Open the screen again.')
+        : t('チームが変わったので、追加をやめました。画面を開き直してください', 'The team changed, so nothing was added. Open the screen again.'),
+    )
   }
   for (const m of members) noteSetUpBy(`remote:${team.id}/${m.name}`, ctx.identity.via === 'device' ? ctx.identity.deviceId : undefined)
-  console.log(`[team] added team=${team.id} ${members.map((m) => `${m.name}:${m.tool}`).join(',')} @ ${p.machine} by=${actorOf(ctx.identity)}`)
+  console.log(`[team] ${plan.created ? `created from the phone lead=${refOf({ sessionId: l.sessionId })}` : 'added'} team=${team.id} ${members.map((m) => `${m.name}:${m.tool}`).join(',')} @ ${p.machine} by=${actorOf(ctx.identity)}`)
   changed()
   // ★★ Session titles come from B: data, in a fence made here, never beside nyan-team's own words (2026-12-08 security review)
   const titles = said.members as { name?: unknown; title?: unknown }[]
@@ -264,14 +340,26 @@ async function joinOn(ctx: Ctx, team: Team, g: PeerGrant, p: { fp: string; machi
     return typeof title === 'string' && title ? [`${m.name}: ${title.replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, 120)}`] : []
   })
   if (titleLines.length > 0) lines.push(fromPeerPC(p.machine, titleLines.join('\n')))
+  const mayAnswer = delegated
+    ? t(`その PC によると、人はこれらのメンバーの承認をあなたが答えてよいと決めました（${delegated} まで・その PC の時計。答えてよいかはその PC が決めます）。`, `That PC says the human let you answer these members’ approvals (until ${delegated}, that PC’s clock; that PC decides which answers it takes).`)
+    : t('これらのメンバーの承認は人が答えます。', 'The human answers these members’ approvals.')
   const told = await tellLeader(
     team,
-    t(
-      `[nyan-team] 人がスマホから、ほかの PC（${p.machine}）のメンバーをチームに足しました:\n${lines.join('\n')}\n頼み方はほかのメンバーと同じです（nyan team send ${members[0]!.name} --file <file>・nyan team status）。${delegated ? `その PC によると、人はこれらのメンバーの承認をあなたが答えてよいと決めました（${delegated} まで・その PC の時計。答えてよいかはその PC が決めます）。` : 'これらのメンバーの承認は人が答えます。'}`,
-      `[nyan-team] The human added members on another PC (${p.machine}) from the phone:\n${lines.join('\n')}\nReach them like the others (nyan team send ${members[0]!.name} --file <file>, nyan team status).${delegated ? ` That PC says the human let you answer these members’ approvals (until ${delegated}, that PC’s clock; that PC decides which answers it takes).` : ' The human answers these members’ approvals.'}`,
-    ),
-    undefined,
-    { waitForStopped: true },
+    // ★ A lead made from the phone has not read the skill (it did not run /nyan-team): it is told where the rules are,
+    //   that the team exists already, and to wait for the person (nothing is asked of the members by itself)
+    plan.created
+      ? t(
+          `[nyan-team] 人がスマホで、あなたをリーダーにしてチーム（${team.id}）を作りました。メンバーは別の PC（${p.machine}）のセッションです:\n${lines.join('\n')}\n${mayAnswer}\nチームはもうできています（create もメンバー選びも要りません）。頼み方・返事の読み方・承認の答え方は nyan-team のスキル（${skillName(team)}）にあります。メンバーに頼む前に読んでください。今の様子は nyan team status で確かめられます。人から頼まれるまで、メンバーには何も送らず待ってください。`,
+          `[nyan-team] The human made you, from the phone, the lead of a team (${team.id}). Its members are sessions on another PC (${p.machine}):\n${lines.join('\n')}\n${mayAnswer}\nThe team exists already (no create, no picking of members). How to send work, read results and answer approvals is in the nyan-team skill (${skillName(team)}): read it before you ask the members anything. nyan team status shows how they are. Send the members nothing until the human asks you for something.`,
+        )
+      : t(
+          `[nyan-team] 人がスマホから、ほかの PC（${p.machine}）のメンバーをチームに足しました:\n${lines.join('\n')}\n頼み方はほかのメンバーと同じです（nyan team send ${members[0]!.name} --file <file>・nyan team status）。${mayAnswer}`,
+          `[nyan-team] The human added members on another PC (${p.machine}) from the phone:\n${lines.join('\n')}\nReach them like the others (nyan team send ${members[0]!.name} --file <file>, nyan team status). ${mayAnswer}`,
+        ),
+    // ⚠️ Not after it ended: another phone can disband it before this is written, or while it waits for a busy Codex or
+    //    agy lead (`recheck`: asked again when it is sent / codex review)
+    () => teamById(team.id) === team,
+    { waitForStopped: true, recheck: true },
   )
   return { ok: true, members: members.map((m) => m.name), told }
 }

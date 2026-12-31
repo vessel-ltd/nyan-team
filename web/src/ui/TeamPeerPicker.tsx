@@ -6,11 +6,14 @@ import { addPeersExplain, approvalsChoices, type PeerHost } from './teamPeer.ts'
 
 export function TeamPeerPicker({
   hosts,
+  create = false,
   busy,
   onCancel,
   onAdd,
 }: {
   hosts: PeerHost[]
+  /** ★ The session is in no team: this makes one, with it as the lead (docs/TEAM.md §12.7) */
+  create?: boolean
   busy: boolean
   onCancel: () => void
   onAdd: (host: PeerHost, sessions: string[], approvals: '3h' | '24h' | undefined) => void
@@ -19,6 +22,7 @@ export function TeamPeerPicker({
   const [picked, setPicked] = useState<string[]>([])
   // ★ Off by default: delegating is a choice the person makes here, every time
   const [approvals, setApprovals] = useState<'' | '3h' | '24h'>('')
+  const heading = create ? t('ほかの PC のセッションとチームを作る', 'Make a team with sessions on another PC') : t('ほかの PC のメンバーを足す', 'Add members on another PC')
   // ⚠️ Never another PC in place of the one picked from (its ticks and choice were for that PC / codex review)
   const host = hosts.find((h) => h.endpointId === hostId)
   if (!host) {
@@ -27,7 +31,7 @@ export function TeamPeerPicker({
         class="confirmwrap"
         role="dialog"
         aria-modal="true"
-        aria-label={t('ほかの PC のメンバーを足す', 'Add members on another PC')}
+        aria-label={heading}
         aria-describedby="peerpick-gone"
         onClick={onCancel}
       >
@@ -47,9 +51,9 @@ export function TeamPeerPicker({
   const toggle = (id: string): void => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
   // ⚠️ Not closed while adding (closing looked like a cancel, but the add went on / codex review)
   return (
-    <div class="confirmwrap" role="dialog" aria-modal="true" aria-label={t('ほかの PC のメンバーを足す', 'Add members on another PC')} onClick={busy ? undefined : onCancel}>
+    <div class="confirmwrap" role="dialog" aria-modal="true" aria-label={heading} onClick={busy ? undefined : onCancel}>
       <div class="confirmbox peerpick" onClick={(e) => e.stopPropagation()}>
-        <h2 class="confirmtitle">{t('ほかの PC のメンバーを足す（ベータ）', 'Add members on another PC (beta)')}</h2>
+        <h2 class="confirmtitle">{heading + t('（ベータ）', ' (beta)')}</h2>
         {hosts.length > 1 ? (
           <div class="peerpickpcs">
             {hosts.map((h) => (
@@ -66,7 +70,7 @@ export function TeamPeerPicker({
             ))}
           </div>
         ) : null}
-        <p class="confirmnote">{addPeersExplain(host.machine)}</p>
+        <p class="confirmnote">{addPeersExplain(host.machine, create)}</p>
         <ul class="peerpicklist">
           {host.sessions.map((s) => (
             <li key={s.sessionId}>
@@ -93,7 +97,13 @@ export function TeamPeerPicker({
             {t('やめる', 'Cancel')}
           </button>
           <button class="primary" disabled={busy || offered.length === 0} onClick={() => onAdd(host, offered, approvals || undefined)}>
-            {busy ? t('足しています…', 'Adding…') : t(`${offered.length} 件を足す`, `Add ${offered.length}`)}
+            {create
+              ? busy
+                ? t('作っています…', 'Making…')
+                : t(`${offered.length} 件とチームを作る`, `Make a team with ${offered.length}`)
+              : busy
+                ? t('足しています…', 'Adding…')
+                : t(`${offered.length} 件を足す`, `Add ${offered.length}`)}
           </button>
         </div>
       </div>

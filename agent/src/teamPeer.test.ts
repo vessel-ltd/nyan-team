@@ -939,7 +939,8 @@ test('★★ deviceRevoke runs the cleanup with the same fingerprint the phone�
   // ★ round 1: a revocation while the join was on its way (the claimed invite / B's answer) is seen before it takes effect
   assert.match(routes, /device, stillAllowed: \(\) => requestStillAuthorized\(ctx\.req\)/)
   assert.match(routes, /if \(inv\.stillAllowed && !inv\.stillAllowed\(\)\) throw new HttpError\(403[^\n]*\n(\s*\/\/[^\n]*\n)*\s+const baseline = grantBaseline/)
-  assert.match(routes, /if \(!requestStillAuthorized\(ctx\.req\)\) \{\n\s+await rollback\(\)[\s\S]{0,400}?\n\s+\}\n\s+if \(members\.length !== names\.length \|\| teamById\(team\.id\) !== team \|\| !addRemoteMembers/)
+  assert.match(routes, /if \(!requestStillAuthorized\(ctx\.req\)\) \{\n\s+await rollback\(\)[\s\S]{0,400}?\n\s+\}\n\s+const team = members\.length === names\.length \? plan\.commit\(members\) : undefined/)
+  assert.match(routes, /commit: \(members\) => \(teamById\(team\.id\) === team && addRemoteMembers\(team, members\) \? team : undefined\)/)
 })
 
 test('★★ a member PC’s limits are rebuilt: only numbers in range and re-written times reach the CLI (round 1)', async () => {

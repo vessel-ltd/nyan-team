@@ -15,6 +15,8 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  /** Goes up at every choice of a PC: with the PC alone, choosing the same one again cleared the lists and never asked for them */
+  const [ask, setAsk] = useState(0)
 
   const pick = (a: StartAccount | undefined): void => {
     setAccount(a?.account)
@@ -22,6 +24,7 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
   }
   /** ⚠️ In the same step as the PC changes: what was picked on one PC must never go to another (codex review) */
   const pickHost = (id: string): void => {
+    setAsk((n) => n + 1)
     setHostId(id)
     setAccounts(undefined)
     pick(undefined)
@@ -30,6 +33,8 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
   useEffect(() => {
     let stale = false
     if (!host) return
+    // Again here: the request this one replaces may have failed after `pickHost` cleared it (codex review)
+    setError(undefined)
     host.transport.startOptions().then(
       (o) => {
         if (stale) return
@@ -45,7 +50,7 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
       stale = true
     }
     // ⚠️ By the PC only: the list refreshes every few seconds and must not reset what was picked
-  }, [hostId])
+  }, [hostId, ask])
 
   const chosen = accounts?.find((a) => a.account === account)
   const problem = startTextProblem(text, host?.features ?? [])

@@ -198,9 +198,10 @@ export function Thread({
   const [dismissing, setDismissing] = useState(false)
   /** ★ A team control waiting for its confirmation, with the session it was pressed on */
   const [teamConfirm, setTeamConfirm] = useState<{ item: TeamMenuItem; sessionId: string; teamId: string | undefined }>()
-  /** ★ The picker for members on another PC: the lead session and team at the moment of pressing */
-  const [peerPick, setPeerPick] = useState<{ sessionId: string; teamId: string }>()
-  const [peerBusy, setPeerBusy] = useState(false)
+  /** ★ The picker for members on another PC: the lead session and its team at the moment of pressing (none: make one) */
+  const [peerPick, setPeerPick] = useState<{ sessionId: string; teamId?: string }>()
+  /** ★ While adding: the PCs as they were at the press (the picked sessions join a team and leave the live list before the answer) */
+  const [peerBusy, setPeerBusy] = useState<PeerHost[]>()
   /** ★ The running mark. ⚠️ **Carries a `token` (per run)** (so an old run does not clear a newer mark)*/
   const [running, setRunning] = useState<CommandTarget & { token: number }>()
   /** ⚠️ Serial number per run (`useRef`, so it does not reset on render)*/
@@ -983,7 +984,7 @@ export function Thread({
         await sendMessage(teamCreateText(session))
         return
       }
-      if (teamId === undefined || item.kind === 'add-peer') return
+      if (teamId === undefined || item.kind === 'add-peer' || item.kind === 'create-peer') return
       const res = await transport.teamAction(target, item.kind, teamId)
       setNote({
         bad: false,
@@ -1006,15 +1007,23 @@ export function Thread({
     }
   }
 
-  /** ★ Add sessions on another PC to the team this session leads (docs/TEAM.md §12): the flow is `ui/teamPeer.ts` */
-  const runAddPeers = async (pick: { sessionId: string; teamId: string }, host: PeerHost, sessions: string[], approvals: '3h' | '24h' | undefined): Promise<void> => {
+  /** ★ Add sessions on another PC to the team this session leads, or make one with them (docs/TEAM.md §12): the flow is `ui/teamPeer.ts` */
+  const runAddPeers = async (pick: { sessionId: string; teamId?: string }, host: PeerHost, sessions: string[], approvals: '3h' | '24h' | undefined): Promise<void> => {
     if (!leadPc) return
-    setPeerBusy(true)
+    setPeerBusy(peerHosts)
     setNote(undefined)
     try {
-      const r = await addPeerMembers({ lead: { transport, sessionId: pick.sessionId, teamId: pick.teamId, pc: leadPc }, host, sessions, ...(approvals ? { approvals } : {}) })
+      const r = await addPeerMembers({ lead: { transport, sessionId: pick.sessionId, ...(pick.teamId === undefined ? {} : { teamId: pick.teamId }), pc: leadPc }, host, sessions, ...(approvals ? { approvals } : {}) })
       setPeerPick(undefined)
       if (!r.ok) setNote({ bad: true, text: r.reason })
+      else if (pick.teamId === undefined)
+        setNote({
+          bad: r.told === false,
+          text:
+            r.told === false
+              ? t(`チームを作りました（${host.machine} の ${r.members.join(' ')}）が、このセッションには知らせられませんでした`, `The team was made (${r.members.join(' ')} on ${host.machine}), but this session could not be told`)
+              : t(`チームを作りました（${host.machine} の ${r.members.join(' ')}）。頼みたいことをこのセッションに送ってください`, `The team was made (${r.members.join(' ')} on ${host.machine}). Send this session what you want done`),
+        })
       else
         setNote({
           bad: r.told === false,
@@ -1025,7 +1034,7 @@ export function Thread({
         })
       onToggled?.()
     } finally {
-      setPeerBusy(false)
+      setPeerBusy(undefined)
     }
   }
 
@@ -1130,6 +1139,10 @@ export function Thread({
         // ⚠️ The destination is the one at the moment of pressing (`here`)
         if (item.kind === 'add-peer') {
           if (session?.team?.id) setPeerPick({ sessionId: here.sessionId, teamId: session.team.id })
+          return
+        }
+        if (item.kind === 'create-peer') {
+          setPeerPick({ sessionId: here.sessionId })
           return
         }
         if (item.confirm) setTeamConfirm({ item, sessionId: here.sessionId, teamId: session?.team?.id })
@@ -1539,8 +1552,9 @@ export function Thread({
       ) : null}
       {peerPick ? (
         <TeamPeerPicker
-          hosts={peerHosts}
-          busy={peerBusy}
+          hosts={peerBusy ?? peerHosts}
+          create={peerPick.teamId === undefined}
+          busy={peerBusy !== undefined}
           onCancel={() => setPeerPick(undefined)}
           onAdd={(host, sessions, approvals) => void runAddPeers(peerPick, host, sessions, approvals)}
         />

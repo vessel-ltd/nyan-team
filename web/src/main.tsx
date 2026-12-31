@@ -865,7 +865,8 @@ function App() {
     const hereView = { endpointId: transport.endpoint.id, machine: ownerState?.machine, relay: transport.endpoint.relay, features: ownerState?.features }
     const leadPc = peerPcOf(hereView)
     const hosts =
-      session?.team?.role === 'lead' && leadPc
+      // ★ A lead (add members), or a session in no team (make one with them / §12.7); never a member
+      session && session.team?.role !== 'member' && leadPc
         ? peerHosts(
             hereView,
             all.flatMap((st) => {

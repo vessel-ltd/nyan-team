@@ -12,7 +12,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync } from 'node:fs'
 import { privateDirProblem, privateDirReal } from '../agent/src/privateDir.ts'
 
 /** ★ The agy sandboxes' folder in the state directory (the agent's `teamSocket.ts` `AGY_TEAM_DIR`) */
@@ -58,14 +58,32 @@ export function fence(label, body) {
   return `<<<${tok} ${label}\n${text}\n${tok}>>>`
 }
 
+/**
+ * ★★ The name a process goes by. A session of `claude --bg` (one started from the phone) runs the versioned file itself
+ *   (`…/claude/versions/2.1.358`), so the kernel calls it `2.1.358`: the walk passed it, stopped at Claude Code's
+ *   supervisor above it, and every `nyan team` command of such a lead was refused as "another process of the same
+ *   session" (measured 2026-12-31). ⚠️ The path decides, never the version-like name alone.
+ */
+function nameOf(comm, exe) {
+  return /\/claude\/versions\/[^/]+$/.test(String(exe ?? '').replace(/ \(deleted\)$/, '')) ? 'claude' : comm
+}
+
 /** One step up the process tree: `{ ppid, comm }` or undefined. Linux reads /proc; elsewhere `ps` */
-export function parentOf(pid, { readFile = readFileSync, run = execFileSync } = {}) {
+export function parentOf(pid, { readFile = readFileSync, run = execFileSync, readLink = readlinkSync } = {}) {
   try {
     const stat = readFile(`/proc/${pid}/stat`, 'utf8')
     const close = stat.lastIndexOf(')')
     const comm = stat.slice(stat.indexOf('(') + 1, close)
     const ppid = Number(stat.slice(close + 2).split(' ')[1])
-    return Number.isInteger(ppid) ? { ppid, comm } : undefined
+    if (!Number.isInteger(ppid)) return undefined
+    let exe
+    try {
+      // (an update may have removed the file under a running session: " (deleted)")
+      exe = readLink(`/proc/${pid}/exe`)
+    } catch {
+      // another user's process: its own name stands
+    }
+    return { ppid, comm: nameOf(comm, exe) }
   } catch {
     // no /proc (mac)
   }
@@ -73,7 +91,7 @@ export function parentOf(pid, { readFile = readFileSync, run = execFileSync } = 
     const out = String(run('ps', ['-o', 'ppid=,comm=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })).trim()
     const m = /^(\d+)\s+(.+)$/.exec(out)
     if (!m) return undefined
-    return { ppid: Number(m[1]), comm: m[2].split('/').pop() }
+    return { ppid: Number(m[1]), comm: nameOf(m[2].split('/').pop(), m[2]) }
   } catch {
     return undefined
   }

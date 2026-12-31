@@ -44,6 +44,19 @@ test('the process tree is read from /proc (comm may contain spaces and parenthes
   assert.deepEqual(mac, { ppid: 42, comm: 'claude' })
 })
 
+test('★★ a session started with `claude --bg` is a claude too: the kernel names it by its version file (measured 2026-12-31)', () => {
+  const linux = (exe) => parentOf(7, { readFile: () => '7 (2.1.358) S 3 7 7 0', readLink: () => exe })
+  assert.deepEqual(linux('/home/user/.local/share/claude/versions/2.1.358'), { ppid: 3, comm: 'claude' })
+  assert.deepEqual(linux('/home/user/.local/share/claude/versions/2.1.358 (deleted)'), { ppid: 3, comm: 'claude' }, 'updated under a running session')
+  assert.deepEqual(linux('/opt/other/versions/2.1.358'), { ppid: 3, comm: '2.1.358' }, 'the name alone is not enough')
+  assert.deepEqual(parentOf(7, { readFile: () => '7 (sshd) S 3 7 7 0', readLink: () => { throw new Error('EACCES') } }), { ppid: 3, comm: 'sshd' })
+  const mac = parentOf(7, { readFile: () => { throw new Error('no /proc') }, run: () => '  42 /Users/user/.local/share/claude/versions/2.1.358\n' })
+  assert.deepEqual(mac, { ppid: 42, comm: 'claude' })
+  // the lead's own process, not the supervisor above it (which is also a `claude`)
+  const up = tree({ 10: { ppid: 9, comm: 'bash' }, 9: linux('/home/user/.local/share/claude/versions/2.1.358'), 3: { ppid: 1, comm: 'claude' } })
+  assert.equal(callerOf({ CLAUDE_CODE_SESSION_ID: 's' }, 10, up).pid, 9)
+})
+
 test('★ arguments: positionals, --flag value, --flag=value, repeatable --choice', () => {
   const a = parseArgs(['m1', 'k', 'allow', '--choice', 'A', '--choice=2:B', '--reason', 'why', '--json'])
   assert.deepEqual({ pos: a.pos, opts: { ...a.opts } }, {

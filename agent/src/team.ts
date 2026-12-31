@@ -255,6 +255,42 @@ export type CreateFailure =
   | 'member-is-leader'
   | 'bad-duration'
 
+/** ★ Why this session cannot lead a new team now (it leads one, or is a member of one), or undefined when it can */
+export function leadTaken(sessionId: string): 'already-leading' | 'leader-in-team' | undefined {
+  for (const t of teams.values()) {
+    if (t.leader.sessionId === sessionId) return 'already-leading'
+    if (t.members.some((m) => m.sessionId === sessionId)) return 'leader-in-team'
+  }
+  return undefined
+}
+
+/**
+ * ★ A team whose members are all on another PC (made from the phone for a session in no team / docs/TEAM.md §12.7).
+ *   Made only **after** that PC took the members in: a team without a member never exists, not even for a moment.
+ * ⚠️ The id is the phone's (the invite on the members' PC names it before the team exists here): shape checked by the
+ *    route, never one in use.
+ */
+export function createTeamElsewhere(
+  leader: TeamLeader,
+  id: string,
+  members: readonly RemoteMember[],
+  now = Date.now(),
+): { ok: true; team: Team } | { ok: false; reason: CreateFailure } {
+  if (members.length === 0) return { ok: false, reason: 'no-members' }
+  if (members.length > MAX_TEAM_MEMBERS) return { ok: false, reason: 'too-many' }
+  if (teams.has(id) || new Set(members.map((m) => m.name)).size !== members.length) return { ok: false, reason: 'duplicate-member' }
+  const taken = leadTaken(leader.sessionId)
+  if (taken) return { ok: false, reason: taken }
+  const team: Team = { id, leader: { ...leader }, members: [], createdAtMs: now, nextName: 0 }
+  teams.set(id, team)
+  // (the names and the numbering are the one way members elsewhere join a team)
+  if (!addRemoteMembers(team, members)) {
+    teams.delete(id)
+    return { ok: false, reason: 'duplicate-member' }
+  }
+  return { ok: true, team }
+}
+
 export function createTeam(
   leader: TeamLeader,
   members: readonly Omit<TeamMember, 'name'>[],
@@ -288,9 +324,9 @@ export function createTeam(
   }
   // ⚠️ No chains: a leader is not a member elsewhere, a member is in one team only and leads none
   //    (orders cannot go round in a circle, and one approval has one leader who may answer it)
+  const taken = leadTaken(leader.sessionId)
+  if (taken) return { ok: false, reason: taken }
   for (const t of teams.values()) {
-    if (t.leader.sessionId === leader.sessionId) return { ok: false, reason: 'already-leading' }
-    if (t.members.some((m) => m.sessionId === leader.sessionId)) return { ok: false, reason: 'leader-in-team' }
     for (const m of members) {
       if (t.members.some((x) => x.sessionId === m.sessionId)) return { ok: false, reason: 'member-in-team', sessionId: m.sessionId }
       if (t.leader.sessionId === m.sessionId) return { ok: false, reason: 'member-is-leader', sessionId: m.sessionId }

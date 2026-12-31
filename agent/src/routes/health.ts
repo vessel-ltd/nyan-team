@@ -81,7 +81,7 @@ export async function health(): Promise<AgentHealth> {
       'agy-approve',
       'agy-auto-approve',
       // ★ Teams across PCs (docs/TEAM.md §12 / beta): only while this PC may link (it uses a relay; no Plus check since 2026-12-06)
-      ...(peerPlan() === 'ok' ? (['team-peer'] as const) : []),
+      ...(peerPlan() === 'ok' ? (['team-peer', 'team-peer-create'] as const) : []),
     ],
     // ★ The device key for ③. ⚠️ **Omitted** when unusable (the PWA then fails to match and
     //   says "the machine that showed this QR is not among your endpoints" = never send to a false destination)

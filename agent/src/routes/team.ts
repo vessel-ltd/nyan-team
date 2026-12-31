@@ -43,6 +43,7 @@ import {
   type CreateFailure,
   type RemoteMember,
   type Team,
+  type TeamLeader,
   type TeamMember,
 } from '../team.ts'
 import { BOOT_ID, peerGrant, peerRequest, type PeerRequest } from '../teamPeer.ts'
@@ -337,11 +338,6 @@ function leaderOf(o: LeaderBody, ctx: Ctx): Caller {
 function fromQuery(ctx: Ctx): LeaderBody {
   const p = (k: string): string | undefined => ctx.url.searchParams.get(k) ?? undefined
   return { leader: p('leader'), pid: p('pid'), codexThread: p('codexThread'), codexHome: p('codexHome'), agyConversation: p('agyConversation'), agyProof: p('agyProof') }
-}
-
-/** ★ A Codex lead's thread is listed by its daemon now (the only proof of its life) */
-function codexLeadListed(sessionId: string): boolean {
-  return codexRowsNow().some((r) => r.sessionId === sessionId)
 }
 
 /** The team this caller leads, or a 404/409 that says what to do */
@@ -826,6 +822,83 @@ export function grantBaseline(
   return { waiting, waitingNow, cardless }
 }
 
+/** ★ A lead bound to its instance: what the team records, and whether it is still that instance (synchronous) */
+export interface BoundLead {
+  leader(account: string): TeamLeader
+  /** ⚠️ Asked right before the team is made, with nothing awaited in between */
+  still(): boolean
+}
+
+/**
+ * ★ Bind the session that will lead a team to its instance now, or the 409 saying why not.
+ * @param pid the process the CLI runs under; undefined when a phone picked the session (docs/TEAM.md §12.7) — then it
+ *   is the one process that has the session (an ambiguous or unverifiable one is refused, as for a send).
+ */
+export async function bindLead(sessionId: string, pid: number | undefined, dirs: Awaited<ReturnType<typeof discoverConfigDirs>>): Promise<BoundLead> {
+  const phone = pid === undefined
+  if (isCodexSessionId(sessionId)) {
+    // ★ A Codex lead: a thread its daemon lists (one the phone shows), started in the Codex app or CLI
+    const listed = (): boolean => teamDeps().codexListed?.(sessionId) ?? false
+    if (!listed()) {
+      throw new HttpError(
+        409,
+        t(
+          'この Codex のセッションは nyan から見えていません（Codex のアプリか codex コマンドで開いたセッションから使ってください。codex exec は使えません）',
+          'nyan does not see this Codex session (use it from a session opened in the Codex app or the codex command; codex exec is not supported).',
+        ),
+      )
+    }
+    return { leader: (account) => ({ tool: 'codex', sessionId, account }), still: listed }
+  }
+  if (sessionId.startsWith(AGY_PREFIX)) {
+    // ★ An agy lead: the agy the CLI runs under is the one showing the conversation (the one notices are typed into)
+    const conv = conversationOf(sessionId)
+    const at = conv === undefined ? undefined : await findAgyTarget(conv, defaultAgyKeysDeps())
+    const found = at === undefined || typeof at === 'string' ? undefined : at
+    const procStart = found === undefined ? undefined : aliveProcStartFreshSync(found.pid)
+    // ⚠️ Its relay must read the screen and paste long text: notices are typed into it only on an empty box, in one
+    //    paste (agy review: an old relay took every notice silently as "busy" forever)
+    const relayOk = found !== undefined && found.pane.screen === true && found.pane.paste === true
+    if (found === undefined || !relayOk || (!phone && found.pid !== pid) || typeof procStart !== 'string' || !agyStateNow({ tool: 'agy', pid: found.pid, sessionId })) {
+      throw new HttpError(
+        409,
+        t(
+          'この agy のセッションを確かめられません（nyan update のあとに開いた agy で、その会話を1つの agy だけが開いているときにリーダーになれます。開いたばかりなら何か1つ送ってから）',
+          'Cannot verify this agy session (an agy opened after nyan update, with the conversation open in that one agy only, can lead; if it was just opened, send it anything once first).',
+        ),
+      )
+    }
+    const agyPid = found.pid
+    return {
+      leader: (account) => ({ tool: 'agy', sessionId, account, pid: agyPid, procStart }),
+      still: () => {
+        const now = aliveProcStartFreshSync(agyPid)
+        return typeof now === 'string' && sameProcStart(now, procStart) && !!agyStateNow({ tool: 'agy', pid: agyPid, sessionId })
+      },
+    }
+  }
+  const target = await findTarget(dirs, sessionId)
+  if ('reason' in target || (!phone && target.pid !== pid)) {
+    throw new HttpError(
+      409,
+      phone
+        ? t('このセッションをいま確かめられません（終わったか、2か所で開いています）', 'Cannot verify this session now (it ended, or it is open in two places).')
+        : t('リーダーのセッションを確かめられません（Claude Code の中から実行してください）', 'Cannot verify the leader session (run this inside Claude Code).'),
+    )
+  }
+  const procStart = aliveProcStartFreshSync(target.pid)
+  // ⚠️ Still the process the index entry described (its pid could be another's by now)
+  if (typeof procStart !== 'string' || target.procStart === undefined || !sameProcStart(target.procStart, procStart)) throw new HttpError(409, t('リーダーのプロセスを確かめられません', 'Cannot verify the leader process.'))
+  const configDir = dirname(target.sessionsDir)
+  return {
+    leader: (account) => ({ sessionId, account, pid: target.pid, procStart, configDir }),
+    still: () => {
+      const now = aliveProcStartFreshSync(target.pid)
+      return typeof now === 'string' && sameProcStart(now, procStart) && indexNamesSession(configDir, target.pid, sessionId)
+    },
+  }
+}
+
 export async function teamCreate(ctx: Ctx): Promise<unknown> {
   // ★ The CLI going away (the command interrupted), tracked from the very start (codex review ② r3 #4): no team is
   //   made for it. ⚠️ The response's `close`, never the request's: a request's `close` fires as soon as its body is read
@@ -857,46 +930,7 @@ export async function teamCreate(ctx: Ctx): Promise<unknown> {
 
   // ★ The leader instance: its live index entry must name the process the CLI runs under
   const dirs = await discoverConfigDirs(config().configDirs)
-  let claudeLead: { pid: number; procStart: string; configDir: string } | undefined
-  let agyLead: { pid: number; procStart: string } | undefined
-  if (lead.tool === 'agy') {
-    // ★ An agy lead: the agy the CLI runs under is the one showing the conversation (the one notices are typed into)
-    const conv = conversationOf(lead.sessionId)
-    const at = conv === undefined ? undefined : await findAgyTarget(conv, defaultAgyKeysDeps())
-    const procStart = aliveProcStartFreshSync(lead.pid)
-    // ⚠️ Its relay must read the screen and paste long text: notices are typed into it only on an empty box, in one
-    //    paste (agy review: an old relay took every notice silently as "busy" forever)
-    const relayOk = at !== undefined && typeof at !== 'string' && at.pane.screen === true && at.pane.paste === true
-    if (at === undefined || typeof at === 'string' || !relayOk || at.pid !== lead.pid || typeof procStart !== 'string' || !agyStateNow({ tool: 'agy', pid: lead.pid, sessionId: lead.sessionId })) {
-      throw new HttpError(
-        409,
-        t(
-          'この agy のセッションを確かめられません（nyan update のあとに開いた agy で、その会話を1つの agy だけが開いているときにリーダーになれます。開いたばかりなら何か1つ送ってから）',
-          'Cannot verify this agy session (an agy opened after nyan update, with the conversation open in that one agy only, can lead; if it was just opened, send it anything once first).',
-        ),
-      )
-    }
-    agyLead = { pid: lead.pid, procStart }
-  } else if (lead.tool === 'codex') {
-    // ★ A Codex lead: a thread its daemon lists (one the phone shows), started in the Codex app or CLI
-    if (!codexLeadListed(sessionId)) {
-      throw new HttpError(
-        409,
-        t(
-          'この Codex のセッションは nyan から見えていません（Codex のアプリか codex コマンドで開いたセッションから使ってください。codex exec は使えません）',
-          'nyan does not see this Codex session (use it from a session opened in the Codex app or the codex command; codex exec is not supported).',
-        ),
-      )
-    }
-  } else {
-    const target = await findTarget(dirs, sessionId)
-    if ('reason' in target || target.pid !== lead.pid) {
-      throw new HttpError(409, t('リーダーのセッションを確かめられません（Claude Code の中から実行してください）', 'Cannot verify the leader session (run this inside Claude Code).'))
-    }
-    const procStart = aliveProcStartFreshSync(lead.pid)
-    if (typeof procStart !== 'string') throw new HttpError(409, t('リーダーのプロセスを確かめられません', 'Cannot verify the leader process.'))
-    claudeLead = { pid: lead.pid, procStart, configDir: dirname(target.sessionsDir) }
-  }
+  const bound = await bindLead(sessionId, lead.pid, dirs)
 
   // ★ A Codex lead's create was approved by the human in Codex itself (its rule asks for every `nyan team create` /
   //   user decision 2026-11-28 / docs/TEAM.md §10.5) — as a Claude lead's create goes through Claude's own approval
@@ -918,13 +952,7 @@ export async function teamCreate(ctx: Ctx): Promise<unknown> {
   // ⚠️⚠️ No await from here to `createTeam`: the snapshot below is the grant's moment
   const { waiting, waitingNow, cardless } = grantBaseline(members, approvals)
   // ⚠️ The leader itself, again, synchronously (r21 low #1: its session could end during the baseline reads)
-  const leaderNow = claudeLead ? aliveProcStartFreshSync(claudeLead.pid) : agyLead ? aliveProcStartFreshSync(agyLead.pid) : undefined
-  const leaderStill = claudeLead
-    ? typeof leaderNow === 'string' && sameProcStart(leaderNow, claudeLead.procStart) && indexNamesSession(claudeLead.configDir, claudeLead.pid, sessionId)
-    : agyLead
-      ? typeof leaderNow === 'string' && sameProcStart(leaderNow, agyLead.procStart) && !!agyStateNow({ tool: 'agy', pid: agyLead.pid, sessionId })
-      : codexLeadListed(sessionId)
-  if (!leaderStill) {
+  if (!bound.still()) {
     throw new HttpError(409, t('リーダーのセッションが変わりました。もう一度 /nyan-team から始めてください', 'The leader session changed. Start again from /nyan-team.'))
   }
   // ⚠️ Right before the team is made: the command that asked is still there (r3 #4)
@@ -935,11 +963,7 @@ export async function teamCreate(ctx: Ctx): Promise<unknown> {
     throw new HttpError(409, t('その表は古くなりました。nyan team candidates でもう一度表を出して、利用者に選び直してもらってください', 'That table is no longer current. Show it again with nyan team candidates and ask the user to pick again.'))
   }
   const r = createTeam(
-    claudeLead
-      ? { sessionId, account: leaderRow?.account ?? '', ...claudeLead }
-      : agyLead
-        ? { tool: 'agy', sessionId, account: leaderRow?.account ?? '', ...agyLead }
-        : { tool: 'codex', sessionId, account: leaderRow?.account ?? '' },
+    bound.leader(leaderRow?.account ?? ''),
     members,
     approvals,
     Date.now(),

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import type { AgentFeature, SessionSummary } from '../../../shared/types.ts'
 import type { PeerInviteBody, TeamAddPeersBody } from '../transport/index.ts'
 import { teamChip, teamMenu } from './team.ts'
-import { addPeerMembers, peerHosts, peerPcOf, type PeerHost } from './teamPeer.ts'
+import { addPeerMembers, newTeamId, peerHosts, peerPcOf, type PeerHost } from './teamPeer.ts'
 
 const F: AgentFeature[] = ['team-controls', 'team-peer']
 const relay = (k: string) => ({ url: 'wss://relay.example.com', agentPublicKey: k })
@@ -37,6 +37,16 @@ test('★ the menu offers it to a lead only when a host was found', () => {
   assert.deepEqual(teamMenu(lead, F, true, true).map((i) => i.kind), ['add-peer', 'disband'])
   assert.deepEqual(teamMenu(lead, F, true, false).map((i) => i.kind), ['disband'])
   assert.deepEqual(teamMenu(row({ team: { id: '1f0f291e', role: 'member', name: 'm2' } }), F, true, true).map((i) => i.kind), ['leave'])
+})
+
+test('★ a session in no team can make one with another PC: only with this PC’s own mark, a host, and a box that sends', () => {
+  const C: AgentFeature[] = [...F, 'team-peer-create']
+  assert.deepEqual(teamMenu(row(), C, true, true).map((i) => i.kind), ['create', 'create-peer'])
+  assert.deepEqual(teamMenu(row(), F, true, true).map((i) => i.kind), ['create'], 'an older agent on this PC ⇒ no item')
+  assert.deepEqual(teamMenu(row(), C, true, false).map((i) => i.kind), ['create'], 'no other PC to pick from')
+  assert.deepEqual(teamMenu(row(), C, false, true), [], 'not on an approval-only placeholder row')
+  assert.deepEqual(teamMenu(row({ team: { id: '1f0f291e', role: 'member', name: 'm2' } }), C, true, true).map((i) => i.kind), ['leave'])
+  assert.deepEqual(teamMenu(row({ team: { id: '1f0f291e', role: 'lead' } }), C, true, true).map((i) => i.kind), ['add-peer', 'disband'])
 })
 
 test('★ chips name the other PC', () => {
@@ -85,4 +95,28 @@ test('★★ the introduction: invite on the member PC, then add on the lead’s
   calls.length = 0
   await addPeerMembers({ lead: lead(false), host, sessions: ['b1'], approvals: '3h' })
   assert.equal(calls[0], 'invite 1f0f291e KA b1 3h', '★ the person’s choice goes to the member PC (never via the lead’s PC)')
+})
+
+test('★★ no team yet: the same id goes to both PCs, the lead’s PC is asked to make it; every try has a new id', async () => {
+  const seen: { invite: PeerInviteBody[]; add: TeamAddPeersBody[] } = { invite: [], add: [] }
+  const host: PeerHost = {
+    endpointId: 'b',
+    machine: 'pc-b',
+    pc: { key: 'KB', relay: 'wss://relay.example.com', machine: 'pc-b' },
+    sessions: [row({ sessionId: 'b1' })],
+    transport: { peerInvite: async (b: PeerInviteBody) => (seen.invite.push(b), { invite: 'inv1' }), peerInviteCancel: async () => ({ ok: true }) },
+  }
+  const lead = {
+    sessionId: 'L',
+    pc: { key: 'KA', relay: 'wss://relay.example.com', machine: 'pc-a' },
+    transport: { teamAddPeers: async (_s: string, b: TeamAddPeersBody) => (seen.add.push(b), { ok: true, members: ['m1'], told: true }) },
+  }
+  for (let i = 0; i < 2; i++) assert.ok((await addPeerMembers({ lead, host, sessions: ['b1'], approvals: '3h' })).ok)
+  assert.match(seen.invite[0]!.team, /^[0-9a-f]{8}$/)
+  assert.deepEqual(seen.add.map((b) => [b.team, b.create]), seen.invite.map((b) => [b.team, true]))
+  assert.notEqual(seen.invite[0]!.team, seen.invite[1]!.team)
+  assert.ok(!('approvals' in seen.add[0]!), 'the approvals choice never goes through the lead’s PC')
+  await addPeerMembers({ lead: { ...lead, teamId: '1f0f291e' }, host, sessions: ['b1'] })
+  assert.deepEqual([seen.add[2]!.team, seen.add[2]!.create], ['1f0f291e', undefined], 'an add to a team never asks for a new one')
+  assert.equal(new Set(Array.from({ length: 50 }, newTeamId)).size, 50)
 })

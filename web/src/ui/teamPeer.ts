@@ -5,6 +5,8 @@
 //   1. the member PC (B): `peerInvite` — "let the lead's PC (its key, from this phone's QR) reach these sessions"
 //   2. the lead's PC (A): `teamAddPeers` — "these sessions on B join the team"; A dials B and claims the invite
 //   ⚠️ If 2 fails, the invite is cancelled on B (it would expire by itself in 3 minutes anyway).
+// ★ A session in no team too (2026-12-31 / user request / §12.7): the same two steps, and A makes the team with it as the
+//   lead (`create`). Only A needs the newer agent (`team-peer-create`).
 // ⚠️ Both PCs need the `team-peer` mark (a relay) and a relay this phone knows (from its QR): agents
 //    meet only over relays in this beta. No mark ⇒ no menu item (fail-closed).
 
@@ -60,26 +62,34 @@ export function peerHosts(
 
 export type AddPeersResult = { ok: true; members: string[]; told?: boolean } | { ok: false; reason: string }
 
+/** ★ An id for a team about to be made on the lead's PC (8 hex digits, as the agent's own) */
+export function newTeamId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 /**
  * ★★ The introduction: invite on B, then add on A; on a failure at A the invite on B is cancelled (best effort).
  * ⚠️ Never retried (a second try would make a second invite; the user presses again).
  */
 export async function addPeerMembers(o: {
-  lead: { transport: Pick<Transport, 'teamAddPeers'>; sessionId: string; teamId: string; pc: PeerPc }
+  /** `teamId` absent = the session is in no team: a new one is made with it as the lead (a new id for every try) */
+  lead: { transport: Pick<Transport, 'teamAddPeers'>; sessionId: string; teamId?: string; pc: PeerPc }
   host: PeerHost
   sessions: string[]
   /** ★ The person's choice in the picker (absent = the person answers their approvals) */
   approvals?: '3h' | '24h'
 }): Promise<AddPeersResult> {
   if (o.sessions.length === 0) return { ok: false, reason: t('セッションを選んでください', 'Pick sessions.') }
+  const create = o.lead.teamId === undefined
+  const team = o.lead.teamId ?? newTeamId()
   let invite: string
   try {
-    invite = (await o.host.transport.peerInvite({ team: o.lead.teamId, lead: o.lead.pc, sessions: o.sessions, ...(o.approvals ? { approvals: o.approvals } : {}) })).invite
+    invite = (await o.host.transport.peerInvite({ team, lead: o.lead.pc, sessions: o.sessions, ...(o.approvals ? { approvals: o.approvals } : {}) })).invite
   } catch (err) {
     return { ok: false, reason: `${o.host.machine}: ${err instanceof Error ? err.message : String(err)}` }
   }
   try {
-    const r = await o.lead.transport.teamAddPeers(o.lead.sessionId, { team: o.lead.teamId, peer: o.host.pc, invite, sessions: o.sessions })
+    const r = await o.lead.transport.teamAddPeers(o.lead.sessionId, { team, peer: o.host.pc, invite, sessions: o.sessions, ...(create ? { create: true as const } : {}) })
     return { ok: true, members: r.members, ...(r.told === undefined ? {} : { told: r.told }) }
   } catch (err) {
     void o.host.transport.peerInviteCancel(invite).catch(() => undefined)
@@ -88,7 +98,12 @@ export async function addPeerMembers(o: {
 }
 
 /** ★ The picker's explanation (what the user agrees to) */
-export function addPeersExplain(machine: string): string {
+export function addPeersExplain(machine: string, create = false): string {
+  if (create)
+    return t(
+      `このセッションがリーダーになり、選んだ ${machine} のセッションに仕事を頼めるようになります（チームが続く間だけ。PC どうしは relay で直接やりとりします）。ベータ機能です。`,
+      `This session becomes the lead and can give work to the sessions you pick on ${machine} (while the team lasts; the two PCs talk directly over the relay). This is a beta feature.`,
+    )
   return t(
     `選んだ ${machine} のセッションが、このチームのリーダーから頼まれるようになります（チームが続く間だけ。PC どうしは relay で直接やりとりします）。ベータ機能です。`,
     `The sessions you pick on ${machine} will take work from this team’s lead (while the team lasts; the two PCs talk directly over the relay). This is a beta feature.`,

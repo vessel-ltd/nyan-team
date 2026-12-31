@@ -396,6 +396,12 @@ export type AgentFeature =
    */
   | 'team-peer'
   /**
+   * ★ A session in no team can be made the lead of a team on another PC (2026-12-31 / docs/TEAM.md §12.7):
+   *   `POST /sessions/:id/team/peers` with `create: true`. Same conditions as `team-peer`. ⚠️ No mark ⇒ no menu item
+   *   (the members' PC needs only `team-peer`)
+   */
+  | 'team-peer-create'
+  /**
    * ★ Usage limit lines per profile while it is in a team (2026-12-01 / `agent/src/usageLimits.ts`): `GET /usage`
    *   carries `limits` and `drawable`, and `POST /usage/limit` sets one profile's lines. ⚠️ No mark ⇒ no lines
    */

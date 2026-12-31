@@ -4,6 +4,7 @@
 //   the nyan-team skill. The lead then shows its numbered table in the thread, the user answers with numbers, and the
 //   lead's `create` approval card appears on the phone as usual. (The user chose this over a phone-side picker: nothing
 //   new on the way, the same steps as on the PC.)
+//   ★ With members on another PC, the phone makes it (2026-12-31 / user decision / §12.7): only the phone knows both PCs.
 // - The lead's "⋯": disband the team. A member's "⋯": leave the team. (Only what the PC can do too.)
 // - Rows show their place in a team; a member's card under a delegation says who answers it.
 // ⚠️ Every item needs the agent's `team-controls` mark (fail-closed: no mark, no item).
@@ -13,8 +14,11 @@ import { t } from '../../../shared/i18n.ts'
 import type { TeamAction } from '../transport/index.ts'
 import { canSendTo, isAgy, isCodex } from './tool.ts'
 
-/** ★ `add-peer`: add sessions on another PC (docs/TEAM.md §12 / beta) — opens a picker, never acts at once */
-export type TeamMenuKind = 'create' | TeamAction | 'add-peer'
+/**
+ * ★ `add-peer`: add sessions on another PC to the team this session leads · `create-peer`: make a team with them, this
+ *   session (in no team) as its lead (docs/TEAM.md §12, §12.7 / beta) — both open a picker, never act at once
+ */
+export type TeamMenuKind = 'create' | TeamAction | 'add-peer' | 'create-peer'
 
 export interface TeamMenuItem {
   kind: TeamMenuKind
@@ -31,7 +35,7 @@ export function teamMenu(
   features: readonly AgentFeature[] | undefined,
   /** ★ The message box may send here (a real, running row: not an approval-only placeholder) */
   canSend = true,
-  /** ★ Another PC can host members for this lead (`ui/teamPeer.ts` `peerHosts` found one) */
+  /** ★ Another PC can host members for this session as the lead (`ui/teamPeer.ts` `peerHosts` found one) */
   peerAdd = false,
 ): TeamMenuItem[] {
   if (!session || !(features?.includes('team-controls') ?? false)) return []
@@ -86,6 +90,10 @@ export function teamMenu(
         ok: t('頼む', 'Ask it'),
       },
     },
+    // ⚠️ Only with this PC's own mark (an older agent answers "leads no team")
+    ...(peerAdd && (features?.includes('team-peer-create') ?? false)
+      ? [{ kind: 'create-peer' as const, label: t('👥 ほかの PC のセッションとチームを作る（ベータ）', '👥 Make a team with sessions on another PC (beta)') }]
+      : []),
   ]
 }
 
