@@ -407,6 +407,18 @@ export class ThreadBook {
     return entry !== undefined && !entry.unsure && entry.thread.status.type === 'idle'
   }
 
+  /** ★ Whether this row can be ended now: nothing runs and nothing waits (a turn that failed counts as over) */
+  endable(threadId: string): boolean {
+    const entry = this.#threads.get(threadId)
+    return entry !== undefined && !entry.unsure && (entry.thread.status.type === 'idle' || entry.thread.status.type === 'systemError')
+  }
+
+  /** ★ A row that still has nothing to be called by: no name, and no first message as of its last read */
+  untitled(threadId: string): boolean {
+    const t = this.#threads.get(threadId)?.thread
+    return t !== undefined && t.name === null && t.preview.trim() === ''
+  }
+
   /** ★ A listed row whose status could be read (not `unsure`): teams grant only on a known state (r7 high #2) */
   statusKnown(threadId: string): boolean {
     const entry = this.#threads.get(threadId)

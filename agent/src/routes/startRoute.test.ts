@@ -68,10 +68,10 @@ test('★★★ on: refused before anything runs (a command, nothing, too long, 
   if (why) return t.skip(`cannot start here: ${why}`)
   assert.ok((await health()).features?.includes('start-session'))
   const ok = { tool: 'claude', account: '.claude-x', folder: w.folder, text: 'hi' }
-  for (const over of [{ text: '/exit' }, { text: ' !ls' }, { text: '  ' }, { text: 7 }, { text: 'x'.repeat(70_000) }, { text: 'a\0b' }, { tool: 'codex' }]) {
+  for (const over of [{ text: '/exit' }, { text: ' !ls' }, { text: '  ' }, { text: 7 }, { text: 'x'.repeat(70_000) }, { text: 'a\0b' }, { tool: 'agy' }]) {
     assert.equal(await status(startRoute(post({ ...ok, ...over }))), 400, JSON.stringify(over).slice(0, 40))
   }
-  for (const over of [{ folder: w.base }, { folder: undefined }, { account: '.claude' }, { account: w.dir }]) {
+  for (const over of [{ tool: 'codex' }, { folder: w.base }, { folder: undefined }, { account: '.claude' }, { account: w.dir }]) {
     assert.equal(await status(startRoute(post({ ...ok, ...over }))), 409, JSON.stringify(over).slice(0, 40))
   }
   assert.equal(existsSync(join(w.base, 'ran')), false, 'something was run')

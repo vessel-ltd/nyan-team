@@ -165,7 +165,7 @@ export const COMMAND_UI: Record<ConfirmKind, CommandUi> = {
  * ⚠️ Codex compacts through its daemon, only while idle, and its summary is not shown anywhere (the item holds no text):
  *    the dialog must not promise "the summary stays in the thread".
  */
-export function commandUi(id: ConfirmKind, session: Pick<SessionSummary, 'tool'> | undefined): CommandUi {
+export function commandUi(id: ConfirmKind, session: Pick<SessionSummary, 'tool' | 'background'> | undefined): CommandUi {
   const base = COMMAND_UI[id]
   // ★ agy auto-approve passes only the cards the phone could answer, by typing `1` (docs/AGY.md §10): say exactly that
   //   (codex review: the shared wording promised edits and web fetches and no prompt on the PC)
@@ -223,6 +223,23 @@ export function commandUi(id: ConfirmKind, session: Pick<SessionSummary, 'tool'>
           '/compact を打ちました。終わるとスレッドに「会話を圧縮しました」が出ます（数秒かかります）',
           'Typed /compact. "Conversation compacted" appears in the thread when it is done (it takes a few seconds)',
         )
+      },
+    }
+  }
+  // ★ Its record stays in Codex, and it is refused while it works or waits
+  if (id === 'exit' && isCodex(session)) {
+    return {
+      label: base.label,
+      title: base.title,
+      get body() {
+        return t(
+          'この Codex の会話を閉じます。記録は残り、続きは PC の codex resume で開けます。応答中や承認待ちのときは終了しません（先に止めてください）。⚠️ この会話が動かしている子（サブエージェント）も止まり、PC でも開いているときはそこでも閉じます。',
+          'Closes this Codex conversation. Its record stays, and you can go on with it on the PC with codex resume. It is not ended while it works or waits for an approval (stop it first). ⚠️ Subagents it started stop too, and if it is open on the PC, it closes there as well.',
+        )
+      },
+      ok: base.ok,
+      get sent() {
+        return t('終了しました', 'Ended')
       },
     }
   }
@@ -359,10 +376,11 @@ export function commandView(
   const ui = COMMAND_UI[id]
   // Not in the list (= unknown whether alive) / not running ⇒ do not show
   if (!session || !session.live) return { show: false, disabled: true, label: ui.label }
-  // ★ A Codex row: only `compact`, and only with the agent's `codex-compact` (granted by `actionFeatures` / `tool.ts`).
+  // ★ A Codex row: `compact`, and `exit` for one started from the phone, each with its own mark (`actionFeatures` / `tool.ts`).
   //   ⚠️ No key route is involved (the daemon compacts), so `sendRoute` is not looked at.
   if (isCodex(session)) {
-    if (id !== 'compact' || !features?.includes('codex-compact')) return { show: false, disabled: true, label: ui.label }
+    const can = id === 'compact' ? features?.includes('codex-compact') : id === 'exit' && session.background === true && features?.includes('codex-exit')
+    if (!can) return { show: false, disabled: true, label: ui.label }
     return phase === 'sending' ? { show: true, disabled: true, label: `${ui.label}…` } : { show: true, disabled: false, label: ui.label }
   }
   // ★ An agy row: `compact` with the agent's `agy-compact` (docs/AGY.md §12) and `clear` with its `agy-clear` (§16), both

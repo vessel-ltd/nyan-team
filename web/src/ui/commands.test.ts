@@ -283,6 +283,16 @@ test('★ a Codex row: only compact, only with the agent\'s codex-compact, never
   assert.equal(commandView(claudeRow, 'compact', 'ready', ['codex-compact']).show, false)
 })
 
+test('★★ a Codex row: "End" only for one started from the phone, with the agent\'s codex-exit; its own wording (2027-01-01)', () => {
+  const mine = { ...codexRow, background: true as const }
+  const f = actionFeatures(mine, [...ALL, 'codex-compact', 'codex-exit'])
+  assert.deepEqual(IDS.filter((id) => commandView(mine, id, 'ready', f).show), ['compact', 'exit'])
+  assert.equal(commandView(codexRow, 'exit', 'ready', f).show, false, 'one with its window on the PC')
+  assert.equal(commandView(mine, 'exit', 'ready', actionFeatures(mine, [...ALL, 'codex-compact'])).show, false, 'an older agent')
+  assert.match(commandUi('exit', mine).body, /記録は残り/)
+  assert.equal(confirmNote('exit', mine), undefined)
+})
+
 test('★ a Codex row\'s compact wording: no "draft is sent too", no "the summary stays", says it is idle-only', () => {
   assert.equal(confirmNote('compact', codexRow), undefined, 'nothing is typed on the PC for Codex')
   const ui = commandUi('compact', codexRow)
@@ -293,7 +303,7 @@ test('★ a Codex row\'s compact wording: no "draft is sent too", no "the summar
   assert.ok(!/圧縮しました/.test(ui.sent.replace('「会話を圧縮しました」', '')), 'never claims it is done')
   // Claude rows keep the table's wording
   assert.equal(commandUi('compact', claudeRow), COMMAND_UI.compact)
-  assert.equal(commandUi('exit', codexRow), COMMAND_UI.exit)
+  assert.equal(commandUi('exit', claudeRow), COMMAND_UI.exit)
 })
 
 test('★ an agy row: compact only with the agent\'s agy-compact (clear needs agy-clear, exit never); its own wording, no draft note (2026-11-22)', () => {

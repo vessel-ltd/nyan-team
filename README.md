@@ -446,7 +446,7 @@ Measured on the author's setup (3 machines, a full working day): the Durable Obj
 
 ## Starting a session from the phone
 
-On by default (from 1.0.17; in 1.0.16 it was off until you turned it on). To turn it off for a PC, and on again:
+Claude Code, and Codex from 1.0.21. On by default (from 1.0.17; in 1.0.16 it was off until you turned it on). To turn it off for a PC, and on again:
 
 ```bash
 nyan new-session off
@@ -455,21 +455,25 @@ nyan new-session on
 
 It takes effect at once, without a restart. `nyan new-session` alone says whether it is on.
 
-A **New session** button appears above the list: pick the PC, the profile and a folder, and write the first
-instruction. Claude Code itself runs the session in the background (`claude --bg`), so no window opens on the PC; there
+A **New session** button appears above the list: pick the PC, the tool, the profile and a folder, and write the first
+instruction. For Claude Code, it runs the session itself in the background (`claude --bg`), so no window opens on the PC; there
 you can open it from `claude agents` in that folder, or with the command the phone shows at the top of the session. From the phone it works like any other session, and **End session**
 stops it.
 
 **What it allows:** with it off, a stolen unlocked phone can only act on sessions that are open on the PC. With it on,
 that phone can start work on the PC at any time. Revoke a lost phone with `nyan devices`.
 
-- Only folders where you already accepted Claude Code's trust prompt on that PC can be picked. The phone cannot send a path.
-- Sessions always start in Claude Code's auto mode, as `claude` does in a terminal by default, even if your settings choose
+- Only folders you already trusted on that PC, in the tool you pick, can be picked. The phone cannot send a path.
+- Claude Code sessions always start in its auto mode, as `claude` does in a terminal by default, even if your settings choose
   another mode (1.0.16 and 1.0.17 started them in the mode that asks). Claude Code then runs what it considers safe without
   asking, and refuses what it considers risky. What it still asks comes to the phone as usual. Where auto mode cannot be used (the
   model, or an administrator's setting), Claude Code asks instead.
+- Codex sessions start with that PC's own Codex settings (model, sandbox, approvals), as `codex` does in a terminal: if your
+  `config.toml` turns approvals or the sandbox off, a session started from the phone runs that way too. Codex must have been
+  opened once since the PC started. A session stays open for 7 days without use, or until you end it, or Codex itself restarts
+  (an update, a reboot). `codex resume` on the PC goes on with it at any time.
 - The agent's log says which phone started one, and never what you wrote.
-- macOS (from 1.0.18), and Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later). Claude Code only. A PC that
+- macOS (from 1.0.18), and Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later; Codex sessions do not need systemd). A PC that
   sleeps cannot be reached: a laptop with its lid closed usually does.
 - Your shell's aliases and functions for `claude` are not used (your `PATH` and variables are). If yours passes an MCP
   configuration, name the file in `~/.nyan-remote/config.json`: `{ "start": { "mcpConfig": "/absolute/path.json" } }`.

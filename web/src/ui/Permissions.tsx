@@ -107,7 +107,7 @@ export function Permissions({
   ) => Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }>
   /** Whether it is shown at the bottom of the thread (the same placement as Claude's Android app) */
   inThread?: boolean
-  /** ★ A background session (`claude --bg`): there is no window on the PC to point at (2026-12-31) */
+  /** ★ A background session (`claude --bg`, or a Codex one started from the phone): there is no window on the PC to point at (2026-12-31) */
   background?: boolean
 }) {
   const [busy, setBusy] = useState<string>()
@@ -147,6 +147,8 @@ export function Permissions({
    *   the phone showed nothing while the command ran). Shown above the cards until dismissed.
    */
   if (items.length === 0) return null
+  /** Where one without a window is opened on the PC */
+  const onPc = items.some((p) => p.tool === 'codex') ? 'codex resume' : 'claude agents'
 
   const pick = (key: string, question: string, label: string, multi: boolean): void => {
     setPicked((prev) => {
@@ -479,13 +481,13 @@ export function Permissions({
             )
           : background && items.some((p) => p.needsPc)
           ? t(
-              'このセッションは PC に窓がありません。PC で答えるときは claude agents で開きます。',
-              'This session has no window on the PC. To answer on the PC, open it from claude agents.',
+              `このセッションは PC に窓がありません。PC で答えるときは ${onPc} で開きます。`,
+              `This session has no window on the PC. To answer on the PC, open it with ${onPc}.`,
             )
           : background
           ? t(
-              'このセッションは PC に窓がありません。ここで答えてください（PC で答えるときは claude agents で開きます）。',
-              'This session has no window on the PC. Answer here (to answer on the PC, open it from claude agents).',
+              `このセッションは PC に窓がありません。ここで答えてください（PC で答えるときは ${onPc} で開きます）。`,
+              `This session has no window on the PC. Answer here (to answer on the PC, open it with ${onPc}).`,
             )
           : items.some((p) => p.needsPc)
           ? t('PCの画面にも同じ確認が出ています。', 'The same prompt is also shown on the PC screen.')

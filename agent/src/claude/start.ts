@@ -71,9 +71,22 @@ function projectDir(dir: ConfigDir, path: string): string {
   return join(dir.projectsDir, path.replace(/[^A-Za-z0-9]/g, '-'))
 }
 
-interface Folder extends StartFolder {
+export interface Folder extends StartFolder {
   /** ⚠️ Never sent */
   dir: string
+}
+
+/** ★ A trusted folder as the phone lists it. `undefined` when it is not there any more */
+export async function listedFolder(path: string, lastUsed: string | undefined): Promise<Folder | undefined> {
+  if (!(await stat(path).then((s) => s.isDirectory(), () => false))) return undefined
+  const home = homedir()
+  return {
+    id: folderId(path),
+    name: basename(path) || path,
+    path: path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path,
+    ...(lastUsed ? { lastUsed } : {}),
+    dir: path,
+  }
 }
 
 /** ⚠️ `inside` = `configDirVar`'s answer, asked once by the caller: what is read here and what is started must be the same */
@@ -87,19 +100,10 @@ async function foldersOf(dir: ConfigDir, inside: string | undefined): Promise<Fo
   } catch {
     return []
   }
-  const home = homedir()
   const found = await Promise.all(
     trustedFolders(raw).map(async (path): Promise<Folder | undefined> => {
-      const there = await stat(path).then((s) => s.isDirectory(), () => false)
-      if (!there) return undefined
       const used = await stat(projectDir(dir, path)).then((s) => s.mtimeMs, () => 0)
-      return {
-        id: folderId(path),
-        name: basename(path) || path,
-        path: path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path,
-        ...(used > 0 ? { lastUsed: new Date(used).toISOString() } : {}),
-        dir: path,
-      }
+      return listedFolder(path, used > 0 ? new Date(used).toISOString() : undefined)
     }),
   )
   return found
@@ -157,7 +161,8 @@ export function parseJobId(output: string): string | undefined {
   return id !== undefined && JOB_ID.test(id) ? id : undefined
 }
 
-export type StartFailure = 'off' | 'no-folder' | 'not-trusted' | 'failed' | 'unsure'
+/** `not-running`: Codex only (nobody opened it since the PC started) */
+export type StartFailure = 'off' | 'no-folder' | 'not-trusted' | 'not-running' | 'failed' | 'unsure'
 export type StartOutcome = { ok: true; jobId: string; sessionId?: string } | { ok: false; reason: StartFailure }
 
 /** The session the CLI started, once it is in the index */

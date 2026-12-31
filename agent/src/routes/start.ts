@@ -12,7 +12,8 @@ import { discoverConfigDirs } from '../claude/configDirs.ts'
 import { failureMessage, validateText } from '../claude/inbox.ts'
 import { commandMessage, dismissDialog, scanPanes, serializeBySession, type DismissFailure } from '../claude/keys.ts'
 import { aliveProcStartFreshSync, sameProcStart } from '../claude/sessionIndex.ts'
-import { startAccounts, startSession, startUnavailable, type StartFailure, type StartUnavailable } from '../claude/start.ts'
+import { startAccounts, startSession, startUnavailable, startUnsupported, type StartFailure, type StartUnavailable } from '../claude/start.ts'
+import { codexStart, codexStartable, codexStartAccounts } from '../codex/run.ts'
 import { config } from '../config.ts'
 import { broadcast } from '../events.ts'
 import { hasPendingForSession } from '../permission.ts'
@@ -29,7 +30,14 @@ const UNAVAILABLE: Record<StartUnavailable, () => string> = {
   'no-claude': () => t('この PC で claude が見つかりません。', 'claude was not found on this PC.'),
 }
 
+const NOT_RUNNING = (): string =>
+  t(
+    'この PC の Codex がまだ起動していません。PC で一度 codex を開いてから、もう一度試してください。',
+    'Codex is not running on this PC yet. Open codex there once, then try again.',
+  )
+
 const FAILURE: Record<StartFailure, () => [number, string]> = {
+  'not-running': () => [409, NOT_RUNNING()],
   off: () => [403, UNAVAILABLE.off()],
   'no-folder': () => [409, t('そのフォルダは選べなくなりました。選び直してください。', 'That folder can no longer be picked. Choose again.')],
   'not-trusted': () => [
@@ -39,30 +47,47 @@ const FAILURE: Record<StartFailure, () => [number, string]> = {
       'That folder is not trusted yet. Run claude there once on the PC and accept the trust prompt.',
     ),
   ],
-  failed: () => [502, t('始められませんでした。PC のそのフォルダで claude を起動できるか確かめてください。', 'Could not start it. Check on the PC that claude starts in that folder.')],
+  failed: () => [502, t('始められませんでした。PC のそのフォルダで 起動できるか確かめてください。', 'Could not start it. Check on the PC that it starts in that folder.')],
   unsure: () => [
     504,
     t('始まったか確かめられませんでした。もう一度始める前に、一覧に出ていないか見てください。', 'Could not tell whether it started. Check the list before starting again.'),
   ],
 }
 
-async function ready(): Promise<void> {
+/** ★ Why nothing can be started here, `undefined` = something can. ⚠️ Codex needs neither `claude` nor systemd */
+export async function startBlocked(): Promise<StartUnavailable | undefined> {
   const why = await startUnavailable()
+  return why !== undefined && why !== 'off' && (await codexStartable()) ? undefined : why
+}
+
+async function ready(tool?: 'claude'): Promise<void> {
+  const why = await (tool ? startUnavailable() : startBlocked())
   if (why) throw new HttpError(why === 'off' ? 403 : 409, UNAVAILABLE[why]())
 }
 
 export async function startOptions(): Promise<StartOptions> {
   await ready()
-  return { tools: [{ tool: 'claude', accounts: await startAccounts(await discoverConfigDirs(config().configDirs)) }] }
+  const [claude, codex] = await Promise.all([
+    startUnsupported() ? undefined : discoverConfigDirs(config().configDirs).then(startAccounts),
+    codexStartAccounts(),
+  ])
+  return {
+    tools: [
+      ...(claude ? [{ tool: 'claude' as const, accounts: claude }] : []),
+      ...(codex ? [{ tool: 'codex' as const, accounts: codex.accounts, ...(codex.running ? {} : { note: NOT_RUNNING() }) }] : []),
+    ],
+  }
 }
 
 /** ⚠️ One at a time: a double tap, or two phones, must not start two */
 let starting = false
 
 export async function startRoute(ctx: Ctx): Promise<StartResult> {
-  await ready()
   const body = await readJsonBody<{ tool?: unknown; account?: unknown; folder?: unknown; text?: unknown }>(ctx.req)
-  if (body.tool !== 'claude') throw new HttpError(400, t('その種類のセッションは始められません。', 'That kind of session cannot be started.'))
+  const tool = body.tool
+  // ⚠️ "Off" is answered before anything about the request
+  await ready(tool === 'claude' ? tool : undefined)
+  if (tool !== 'claude' && tool !== 'codex') throw new HttpError(400, t('その種類のセッションは始められません。', 'That kind of session cannot be started.'))
   const text = typeof body.text === 'string' ? body.text.trim() : ''
   if (inboxRefusal(text)) throw new HttpError(400, commandLikeMessage())
   const bad = validateText(text)
@@ -72,10 +97,24 @@ export async function startRoute(ctx: Ctx): Promise<StartResult> {
   if (starting) throw new HttpError(429, t('いま別のセッションを始めているところです。', 'Another session is being started right now.'))
   starting = true
   try {
-    const dir = (await discoverConfigDirs(config().configDirs)).find((d) => d.account === body.account)
-    const res = dir && typeof body.folder === 'string' ? await startSession(dir, body.folder, text) : ({ ok: false, reason: 'no-folder' } as const)
+    const { account, folder } = body
+    // ⚠️ The name of a profile we know, for the log: never what came in the request
+    let known = '?'
+    const res = await (async () => {
+      const none = { ok: false, reason: 'no-folder' } as const
+      if (typeof account !== 'string' || typeof folder !== 'string') return none
+      if (tool === 'codex') {
+        const r = await codexStart(account, folder, text)
+        if (r.ok) known = account
+        return r
+      }
+      const dir = (await discoverConfigDirs(config().configDirs)).find((d) => d.account === account)
+      if (!dir) return none
+      known = dir.account
+      return startSession(dir, folder, text)
+    })()
     // ★ Who did it, on failures too (rule 5). ⚠️ Never the text
-    console.log(`[start] ${res.ok ? `started job=${res.jobId}` : `not started reason=${res.reason}`} account=${dir?.account ?? '?'} by=${actorOf(ctx.identity)} ${text.length} chars`)
+    console.log(`[start] ${res.ok ? `started${'jobId' in res ? ` job=${res.jobId}` : ''}` : `not started reason=${res.reason}`} tool=${tool} account=${known} by=${actorOf(ctx.identity)} ${text.length} chars`)
     if (!res.ok) throw new HttpError(...FAILURE[res.reason]())
     const at = new Date().toISOString()
     broadcast({ type: 'sessions-changed', at })

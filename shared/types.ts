@@ -79,7 +79,7 @@ export interface SessionSummary {
   waitingFor?: string
   /** Whether the process is alive (was it in claude agents --json) */
   live: boolean
-  /** ★ A background session (`claude --bg`): it has no window on the PC (2026-12-30). Only on live rows */
+  /** ★ A background session (`claude --bg`, or a Codex one started from the phone): it has no window on the PC (2026-12-30). Only on live rows */
   background?: true
   /** ★ The command that opens this background session in a terminal on the PC (2026-12-31). Shown to be copied, never run by us */
   attach?: string
@@ -381,6 +381,8 @@ export type AgentFeature =
    * ⚠️ `compact` only: `exit` is refused for Codex rows.
    */
   | 'codex-compact'
+  /** ★ `exit` for a Codex conversation started from the phone (`background` on its row / 2027-01-01) */
+  | 'codex-exit'
   /** ★ `GET /usage`: each account's plan limits (5-hour / weekly windows), Claude and Codex (2026-11-17) */
   | 'usage'
   /** ★ `GET /usage/history` (usage history kept on the PC / 2026-11-27) */
@@ -1500,8 +1502,10 @@ export interface StartAccount {
   login?: string
   folders: StartFolder[]
 }
+export type StartTool = 'claude' | 'codex'
 export interface StartOptions {
-  tools: { tool: 'claude'; accounts: StartAccount[] }[]
+  /** `note`: why it cannot be picked from right now (Codex is not running) */
+  tools: { tool: StartTool; accounts: StartAccount[]; note?: string }[]
 }
 export interface StartResult {
   ok: true

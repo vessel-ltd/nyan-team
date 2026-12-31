@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { CodexSendResult } from '../codex/daemon.ts'
+import type { CodexEndResult, CodexSendResult } from '../codex/daemon.ts'
 import { HttpError } from '../router.ts'
 import { codexCommand } from './command.ts'
 
@@ -20,6 +20,10 @@ function codexWorld(...given: [(CodexSendResult | undefined)?]) {
       compact: async (id: string) => {
         asked.push(id)
         return result
+      },
+      end: async (id: string): Promise<CodexEndResult | undefined> => {
+        asked.push(`end ${id}`)
+        return undefined
       },
     },
   }
@@ -50,13 +54,14 @@ test('★ compact on a listed Codex row goes to the daemon', async () => {
   assert.equal(res?.id, 'compact')
 })
 
-test('★ exit is refused for a Codex row (400), and the daemon is never asked — never a fall-through to keystrokes', async () => {
+test('★ exit is refused for a Codex row the phone did not start (400) — never a fall-through to keystrokes', async () => {
   const w = codexWorld()
   assert.equal(await status(codexCommand(CODEX_ID, 'exit', w.codex)), 400)
   // A Codex id no line lists now is refused the same way (it must not reach the Claude route)
   const other = 'codex-ffffffffffffffff-01a1d8d9-66fc-7823-968f-c97d7234176e'
   assert.equal(await status(codexCommand(other, 'exit', w.codex)), 400)
-  assert.deepEqual(w.asked, [])
+  assert.equal(await status(codexCommand(CODEX_ID, 'clear' as 'exit', w.codex)), 400)
+  assert.deepEqual(w.asked, [`end ${CODEX_ID}`, `end ${other}`])
 })
 
 test('★ a Codex row id that no line lists now is "not open" (409), never handed to the Claude route', async () => {
@@ -86,4 +91,11 @@ test('★ the endpoint asks the Codex side before the Claude route (a Codex id n
   const claudeAt = fn.indexOf('sendCommandToSession(')
   assert.ok(codexAt > 0 && claudeAt > 0 && codexAt < claudeAt)
   assert.ok(/if \(viaCodex\) return viaCodex/.test(fn.slice(codexAt, claudeAt)))
+})
+
+test('★ exit on one the phone started: ended (its record kept or not), 409 while it works', async () => {
+  const run = (r: CodexEndResult) => codexCommand(CODEX_ID, 'exit', { ...codexWorld().codex, end: async () => r })
+  assert.equal((await run({ ok: true, kept: true }))?.id, 'exit')
+  assert.equal(await status(run({ ok: true, kept: false })), 409, 'a record left in the archive is said')
+  for (const reason of ['busy', 'not-listed', 'failed'] as const) assert.equal(await status(run({ ok: false, reason })), 409, reason)
 })

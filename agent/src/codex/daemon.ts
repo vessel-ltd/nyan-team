@@ -51,6 +51,15 @@ const SETTLED_MS = 30_000
 export const SEND_HOLD_MS = 15_000
 /** `account/read` answers from the daemon's own auth (measured 3 ms); longer than this ⇒ shown without the login */
 export const ACCOUNT_READ_TIMEOUT_MS = 2_000
+/**
+ * ★ How long a conversation started from the phone stays open with nobody connected to it (2027-01-01 / docs/CODEX.md §8).
+ *   Codex's own setting, given for that one thread: at its default of 60 s the conversation is gone from the list a minute
+ *   after each answer. ⚠️ Its MCP servers run as long as it is open, so not forever (and the phone can end it).
+ */
+export const STARTED_UNLOAD_SECS = 7 * 24 * 60 * 60
+/** ⚠️ With `turn/start` and what comes before (`run.ts` `START_BEFORE_MS`), under the phone's `START_WAIT_MS` */
+const THREAD_START_TIMEOUT_MS = 10_000
+const TURN_START_TIMEOUT_MS = 6_000
 /** Bounds for the snapshot (hostile input: never follow cursors forever) */
 const MAX_PAGES = 20
 const MAX_THREADS = 500
@@ -190,6 +199,15 @@ export type CodexSendResult =
   /** `not-listed`: no such row on this line now / `busy`: working or waiting / `failed`: the daemon did not take it */
   | { ok: false; reason: 'not-listed' | 'busy' | 'failed'; detail?: string }
 
+export type CodexStartResult =
+  | { ok: true; threadId: string }
+  /** `not-running`: no Codex daemon to ask / `failed`: nothing was started / `unsure`: it may have been */
+  | { ok: false; reason: 'not-running' | 'failed' | 'unsure'; detail?: string }
+
+export type CodexEndResult =
+  /** `kept: false`: ended, but its record is still in Codex's archive (`codex unarchive`) */
+  { ok: true; kept: boolean } | { ok: false; reason: 'not-listed' | 'busy' | 'failed'; detail?: string }
+
 export type CodexInterruptResult =
   | { ok: true }
   /**
@@ -250,6 +268,22 @@ export interface CodexDaemonLine {
    * ⚠️ It shares `send`'s hold: a second press (or a send) is `busy` until the status moves.
    */
   compact(threadId: string): Promise<CodexSendResult>
+  /**
+   * ★★ Start a conversation in `cwd` with its first message (2027-01-01 / docs/CODEX.md §8).
+   * ⚠️⚠️ **Never a sandbox, approval policy or model**: the thread takes the PC's own settings, and a writable `sandbox`
+   *    makes the daemon write the folder into `config.toml` as trusted (measured). The caller offers trusted folders only.
+   * ⚠️ On a connection of its own: the one that starts a thread is subscribed to it and gets its approval requests, which
+   *    the line takes by joining (`approvals.ts`).
+   * `ready`: asked once connected, right before anything is started. `created`: the thread exists, its message not yet sent.
+   */
+  start(cwd: string, text: string, on?: { ready?: () => Promise<boolean>; created?: (threadId: string) => unknown }): Promise<CodexStartResult>
+  /**
+   * ★ End a conversation: archived, which closes it, then taken out of the archive again so that its record stays in the
+   *   history (measured; the daemon has no request that only closes). ⚠️ Not while it works or waits.
+   */
+  end(threadId: string): Promise<CodexEndResult>
+  /** ★ The folders marked as trusted in this home's settings, as the daemon reads them. `undefined` = cannot be asked now */
+  trustedFolders(): Promise<string[] | undefined>
   /**
    * ★ The account's plan limits (`account/rateLimits/read`: no thread is joined or loaded; the daemon asks its server,
    *   measured ~0.5 s). The raw result, or `undefined` when it cannot be read now (`usage.ts` parses it).
@@ -358,6 +392,8 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
       conn.close()
     }
   }
+  /** ★ Conversations being started, until their first message is taken (`start`) */
+  const starting = new Set<string>()
   const rowsCtx = { machine, account: home.label, idPrefix }
   // ★ `liveRpc` is declared below; this is only called once a line is up
   const closed = new ClosedThreads({
@@ -555,6 +591,11 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
       // ★ No longer waiting on an approval ⇒ its file-change requests are over (none can be replayed)
       if (!book.waitsOnApproval(change.thread.id)) forgetDiffs(change.thread.id)
       approvals?.sync(change.thread.id)
+      // ★ Nothing to call it by yet: its first message is there once a turn ran. ⚠️ No notice says so (only the TUI names a
+      //   thread, so one started from the phone kept its folder's name / 2027-01-01)
+      if (change.status.type !== 'notLoaded' && book.untitled(change.thread.id)) {
+        chain = chain.then(() => readThread(rpc!, change.thread.id)).catch(() => undefined)
+      }
       // ⚠️⚠️ Unloaded is the end of the row, as much as `thread/closed` is (sixth review, high #1): the row is gone now, so a
       //    later `thread/closed` no longer finds it listed and would end nothing — auto-approve then outlived the thread
       //    and came back with it. Only a listed thread gets here (`setStatus` answers "changed" for rows only).
@@ -842,14 +883,21 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
    * ⚠️⚠️ Both share one hold: a send and a compaction pressed at once are one press (the second is `busy`), and the
    *    daemon would let either one replace the other (`thread/compact/start` aborts any running turn / docs/CODEX.md §5.8).
    */
-  async function startOnIdle(threadId: string, method: string, params: Record<string, unknown>, callerGuard?: () => boolean): Promise<CodexSendResult> {
+  async function startOnIdle(
+    threadId: string,
+    method: string,
+    params: Record<string, unknown>,
+    callerGuard?: () => boolean,
+    ready: () => boolean = () => book.acceptsInput(threadId),
+  ): Promise<CodexSendResult> {
     const rpc = liveRpc
     if (!rpc || !book.isRow(threadId)) return { ok: false, reason: 'not-listed' }
     // ⚠️⚠️ Reserved **before the first await** (high #3): two phones sending at once both saw "idle", and the second
     //    `turn/start` then went into the first one's running turn. Held until the status moves (or `SEND_HOLD_MS`).
     const held = holds.get(threadId)
     if (held && (held.until === undefined || deps.now() < held.until)) return { ok: false, reason: 'busy' }
-    if (!book.acceptsInput(threadId)) return { ok: false, reason: 'busy' }
+    // ⚠️ Nor while its first message is on the way (`start`): a compaction then would abort it
+    if (!ready() || starting.has(threadId)) return { ok: false, reason: 'busy' }
     const mine = { token: {}, until: deps.now() + SEND_HOLD_MS as number | undefined }
     holds.set(threadId, mine)
     const owns = (): boolean => holds.get(threadId) === mine
@@ -858,7 +906,7 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
     // ⚠️⚠️ And only while this send still owns the thread (second review, high #1): a status move ends the hold
     //    for good, so a queued send that saw active → idle meanwhile is not written next to a newer send.
     const res = await rpc.call(method, params, {
-      guard: () => owns() && liveRpc === rpc && book.isRow(threadId) && book.acceptsInput(threadId) && (callerGuard?.() ?? true),
+      guard: () => owns() && liveRpc === rpc && book.isRow(threadId) && ready() && (callerGuard?.() ?? true),
     })
     if (res.ok) return { ok: true }
     const f = res.failure
@@ -926,6 +974,67 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
     //   ⚠️ The paths are the agent's own (`uploads.ts`), never from the phone
     send: (threadId, text, images = [], guard) => startOnIdle(threadId, 'turn/start', { threadId, input: codexInput(text, images) }, guard),
     compact: (threadId) => startOnIdle(threadId, 'thread/compact/start', { threadId }),
+    start: async (cwd, text, on = {}) => {
+      let threadStarted: string | undefined
+      let result: CodexStartResult = { ok: false, reason: liveRpc ? 'failed' : 'not-running' }
+      await withSideRpc(async (r) => {
+        if (on.ready && !(await on.ready())) return
+        const made = await r.call(
+          'thread/start',
+          { cwd, threadSource: 'user', config: { thread_unload_delay_secs: STARTED_UNLOAD_SECS } },
+          { timeoutMs: opts.rpcTimeoutMs ?? THREAD_START_TIMEOUT_MS },
+        )
+        const thread = made.ok && isObject(made.result) ? made.result.thread : undefined
+        if (!isObject(thread) || typeof thread.id !== 'string') {
+          const detail = made.ok ? 'no-thread' : failureDetail(made.failure)
+          result = { ok: false, reason: detail.endsWith('-unknown') ? 'unsure' : 'failed', detail }
+          return
+        }
+        const threadId = thread.id
+        // ⚠️ It is a row at once: ended meanwhile (another phone), a refused message below would delete the record "End" keeps
+        starting.add((threadStarted = threadId))
+        on.created?.(threadId)
+        const turn = await r.call('turn/start', { threadId, input: codexInput(text) }, { timeoutMs: opts.rpcTimeoutMs ?? TURN_START_TIMEOUT_MS })
+        if (turn.ok) {
+          result = { ok: true, threadId }
+          return
+        }
+        const detail = failureDetail(turn.failure)
+        // ⚠️ May have been taken: it stays, and the list shows it
+        if (detail.endsWith('-unknown')) {
+          result = { ok: false, reason: 'unsure', detail }
+          return
+        }
+        result = { ok: false, reason: 'failed', detail }
+        // ★ Refused: the empty thread made just now would stay open for days
+        // ⚠️ By the line when this connection is what failed
+        const gone = await r.call('thread/delete', { threadId }, { timeoutMs: 2_000 })
+        if (!gone.ok) await liveRpc?.call('thread/delete', { threadId }, { timeoutMs: 1_000 })
+      }).finally(() => {
+        if (threadStarted !== undefined) starting.delete(threadStarted)
+      })
+      return result
+    },
+    end: async (threadId) => {
+      const res = await startOnIdle(threadId, 'thread/archive', { threadId }, undefined, () => book.endable(threadId))
+      // ⚠️ No answer: it may be in the archive all the same
+      if (!res.ok && !res.detail?.endsWith('-unknown')) return res
+      for (let i = 0; i < 4; i++) {
+        // ⚠️ The line of that moment: it may have been dropped and be back
+        if ((await liveRpc?.call('thread/unarchive', { threadId }, { timeoutMs: 3_000 }))?.ok) return { ok: true, kept: true }
+        await deps.sleep(700, abort.signal)
+      }
+      return res.ok ? { ok: true, kept: false } : res
+    },
+    trustedFolders: async () => {
+      const res = await liveRpc?.call('config/read', { includeLayers: false }, { timeoutMs: 5_000 })
+      const cfg = res?.ok && isObject(res.result) ? res.result.config : undefined
+      if (!isObject(cfg)) return undefined
+      const projects = isObject(cfg.projects) ? cfg.projects : {}
+      return Object.entries(projects)
+        .filter(([path, v]) => path.startsWith('/') && isObject(v) && v.trust_level === 'trusted')
+        .map(([path]) => path)
+    },
     rateLimits: async () => {
       const rpc = liveRpc
       if (!rpc) return undefined

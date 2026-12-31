@@ -30,9 +30,9 @@ import { broadcast } from '../events.ts'
 import { hasPendingForSession } from '../permission.ts'
 import { HttpError, readJsonBody, type Ctx } from '../router.ts'
 import { t } from '../../../shared/i18n.ts'
-import { isCodexSessionId, type CodexSendResult } from '../codex/daemon.ts'
+import { isCodexSessionId, type CodexEndResult, type CodexSendResult } from '../codex/daemon.ts'
 import { shortSessionId } from '../codex/ids.ts'
-import { codexCompact, codexLists } from '../codex/run.ts'
+import { codexCompact, codexEnd, codexLists } from '../codex/run.ts'
 import { AGY_SEND_REFUSAL, compactAgy } from '../agy/keys.ts'
 import { AGY_PREFIX, conversationOf } from '../agy/sessions.ts'
 import { agyInTime } from './interrupt.ts'
@@ -93,24 +93,38 @@ const CODEX_COMPACT_REFUSAL: Record<Exclude<CodexSendResult, { ok: true }>['reas
   failed: () => [409, t('Codex に圧縮を頼めませんでした。PC の画面を確認してください。', 'Could not ask Codex to compact. Check the screen on the PC.')],
 }
 
+const CODEX_END_REFUSAL: Record<Exclude<CodexEndResult, { ok: true }>['reason'], () => [number, string]> = {
+  'not-listed': () => [409, t('この Codex のセッションは、いま開かれていません。', 'This Codex session is not open right now.')],
+  busy: () => [
+    409,
+    t(
+      'Codex が応答中か、承認を待っています。止めるか、終わってから終了してください。',
+      'Codex is working or waiting for an approval. Stop it, or wait until it has finished, then end it.',
+    ),
+  ],
+  failed: () => [409, t('Codex を終了できませんでした。もう一度試してください。', 'Could not end it. Try again.')],
+}
+
 /**
  * ★★ A table command for a Codex thread (2026-11-16 / docs/CODEX.md §5.8). `undefined` when the id is not a Codex row.
  *
- * Only `compact`, and by the daemon (`thread/compact/start`): no keystrokes, no inbox, nothing typed on the PC.
+ * `compact` by the daemon (`thread/compact/start`): no keystrokes, no inbox, nothing typed on the PC.
  * ⚠️⚠️ Only while the thread is idle (`compact` in `daemon.ts`): the daemon aborts a running or waiting turn to compact.
- * ⚠️ `exit` is refused: the daemon has no supported way to close a thread (it unloads when no client is subscribed).
+ * ★ `exit` only for a conversation started from the phone (`codexEnd` / 2027-01-01): any other has its window on the PC.
  * ⚠️ A Codex row id that no line lists now is "not open" — never handed to the Claude routes (same as `codexStop`).
  */
 export async function codexCommand(
   sessionId: string,
   id: CommandId,
   /** ★ Injected in tests */
-  codex: { lists(id: string): boolean; compact(id: string): Promise<CodexSendResult | undefined> } = {
+  codex: { lists(id: string): boolean; compact(id: string): Promise<CodexSendResult | undefined>; end(id: string): Promise<CodexEndResult | undefined> } = {
     lists: codexLists,
     compact: codexCompact,
+    end: codexEnd,
   },
 ): Promise<CommandResult | undefined> {
   if (!codex.lists(sessionId) && !isCodexSessionId(sessionId)) return undefined
+  if (id === 'exit') return endCodex(sessionId, codex.end)
   if (id !== 'compact') throw new HttpError(400, t('Codex のセッションでは使えません。', 'Not available for Codex sessions.'))
   const res: CodexSendResult = (await codex.compact(sessionId)) ?? { ok: false, reason: 'not-listed' }
   const short = shortSessionId(sessionId)
@@ -123,6 +137,24 @@ export async function codexCommand(
   broadcast({ type: 'sessions-changed', at })
   console.log(`[codex] asked thread=${short} to compact`)
   return { ok: true, at, id }
+}
+
+async function endCodex(sessionId: string, end: (id: string) => Promise<CodexEndResult | undefined>): Promise<CommandResult> {
+  const res = await end(sessionId)
+  if (!res) throw new HttpError(400, t('スマホから始めた Codex だけ、ここから終了できます。', 'Only a Codex session started from the phone can be ended here.'))
+  const short = shortSessionId(sessionId)
+  if (!res.ok) {
+    console.log(`[codex] not ended thread=${short} reason=${res.reason}${res.detail ? ` (${res.detail})` : ''}`)
+    throw new HttpError(...CODEX_END_REFUSAL[res.reason]())
+  }
+  const at = new Date().toISOString()
+  broadcast({ type: 'sessions-changed', at })
+  console.log(`[codex] ended thread=${short}${res.kept ? '' : ' ⚠️ its record is still in the archive of Codex (codex unarchive)'}`)
+  if (!res.kept) {
+    // ⚠️ Ended all the same, but "Ended" alone would leave the person looking for it
+    throw new HttpError(409, t('会話は閉じましたが、記録が Codex のアーカイブに残りました。PC の codex unarchive で戻せます。', 'It was closed, but its record stayed in the archive of Codex. codex unarchive on the PC brings it back.'))
+  }
+  return { ok: true, at, id: 'exit' }
 }
 
 /**

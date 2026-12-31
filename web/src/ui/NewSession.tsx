@@ -1,15 +1,16 @@
-// ★ Start a session from the phone: PC → profile → folder → the first instruction (2026-12-30).
+// ★ Start a session from the phone: PC → tool → profile → folder → the first instruction (2026-12-30).
 //   The decisions are in `ui/newSession.ts`; what may be started is decided on the PC.
 import { useEffect, useState } from 'preact/hooks'
-import type { StartAccount } from '../../../shared/types.ts'
+import type { StartAccount, StartOptions, StartTool } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
-import { firstAccount, folderLabel, startTextProblem, type StartHost } from './newSession.ts'
+import { firstAccount, firstTool, folderLabel, noFolderText, startNote, startTextProblem, startTools, toolName, type StartHost } from './newSession.ts'
 
 export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[]; onCancel: () => void; onStarted: (host: StartHost, sessionId: string | undefined) => void }) {
   const [hostId, setHostId] = useState(hosts[0]?.endpointId)
   // ⚠️ Never another PC in place of the one picked (the choices below are that PC's)
   const host = hosts.find((h) => h.endpointId === hostId)
-  const [accounts, setAccounts] = useState<StartAccount[]>()
+  const [tools, setTools] = useState<StartOptions['tools']>()
+  const [tool, setTool] = useState<StartTool>()
   const [account, setAccount] = useState<string>()
   const [folder, setFolder] = useState<string>()
   const [text, setText] = useState('')
@@ -22,12 +23,17 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
     setAccount(a?.account)
     setFolder(a?.folders[0]?.id)
   }
+  /** ⚠️ In the same step as the tool changes: a folder is one of that tool's */
+  const pickTool = (c: StartOptions['tools'][number] | undefined): void => {
+    setTool(c?.tool)
+    pick(firstAccount(c?.accounts ?? []))
+  }
   /** ⚠️ In the same step as the PC changes: what was picked on one PC must never go to another (codex review) */
   const pickHost = (id: string): void => {
     setAsk((n) => n + 1)
     setHostId(id)
-    setAccounts(undefined)
-    pick(undefined)
+    setTools(undefined)
+    pickTool(undefined)
     setError(undefined)
   }
   useEffect(() => {
@@ -38,9 +44,9 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
     host.transport.startOptions().then(
       (o) => {
         if (stale) return
-        const list = o.tools.find((x) => x.tool === 'claude')?.accounts ?? []
-        setAccounts(list)
-        pick(firstAccount(list))
+        const list = startTools(o)
+        setTools(list)
+        pickTool(firstTool(list))
       },
       (e: unknown) => {
         if (!stale) setError(e instanceof Error ? e.message : String(e))
@@ -52,14 +58,16 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
     // ⚠️ By the PC only: the list refreshes every few seconds and must not reset what was picked
   }, [hostId, ask])
 
+  const choice = tools?.find((x) => x.tool === tool)
+  const accounts = choice?.accounts
   const chosen = accounts?.find((a) => a.account === account)
   const problem = startTextProblem(text, host?.features ?? [])
   const start = async (): Promise<void> => {
-    if (!host || !account || !folder || busy) return
+    if (!host || !tool || !account || !folder || busy) return
     setBusy(true)
     setError(undefined)
     try {
-      const res = await host.transport.startSession({ tool: 'claude', account, folder, text: text.trim() })
+      const res = await host.transport.startSession({ tool, account, folder, text: text.trim() })
       onStarted(host, res.sessionId)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -85,15 +93,20 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
             </select>
           </label>
         ) : null}
-        {accounts === undefined && !error ? <p class="confirmnote">{t('読み込み中…', 'Loading…')}</p> : null}
-        {accounts?.length === 0 ? (
-          <p class="confirmnote">
-            {t(
-              '選べるフォルダがありません。PC のフォルダで一度 claude を起動して「信頼する」を選ぶと、ここに出ます。',
-              'No folder to pick. Run claude once in a folder on the PC and accept the trust prompt; it then shows up here.',
-            )}
-          </p>
+        {tools && tools.length > 1 ? (
+          <label>
+            <span>{t('ツール', 'Tool')}</span>
+            <select value={tool} disabled={busy} onChange={(e) => pickTool(tools.find((x) => x.tool === e.currentTarget.value))}>
+              {tools.map((x) => (
+                <option key={x.tool} value={x.tool}>
+                  {toolName(x.tool)}
+                </option>
+              ))}
+            </select>
+          </label>
         ) : null}
+        {tools === undefined && !error ? <p class="confirmnote">{t('読み込み中…', 'Loading…')}</p> : null}
+        {choice?.accounts.length === 0 ? <p class="confirmnote">{noFolderText(choice)}</p> : null}
         {accounts && chosen ? (
           <>
             <label>
@@ -129,7 +142,7 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
           </p>
         ) : null}
         <p class="confirmnote">
-          {t('PC に窓は開きません。PC で開くときは、そのフォルダで claude agents から選びます。', 'No window opens on the PC. To open it there, pick it in claude agents.')}
+          {startNote(tool)}
         </p>
         <div class="confirmbtns">
           <button class="plain" disabled={busy} onClick={onCancel}>

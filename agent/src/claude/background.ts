@@ -123,10 +123,14 @@ export async function configDirVar(profile: string, home = homedir()): Promise<s
 export function attachCommand(jobId: string | undefined, configDir: string | undefined, home = homedir()): string | undefined {
   if (jobId === undefined || !JOB_ID.test(jobId)) return undefined
   if (configDir === undefined) return `claude attach ${jobId}`
+  return `CLAUDE_CONFIG_DIR=${shellPath(configDir, home)} claude attach ${jobId}`
+}
+
+/** A path to be pasted into a shell */
+export function shellPath(path: string, home = homedir()): string {
   // ⚠️ `~` is expanded only outside quotes: a path that needs them is written out
-  const plain = /^[\w@%+:,./-]+$/.test(configDir)
-  const path = !plain ? `'${configDir.replaceAll("'", `'\\''`)}'` : configDir.startsWith(`${home}/`) ? `~${configDir.slice(home.length)}` : configDir
-  return `CLAUDE_CONFIG_DIR=${path} claude attach ${jobId}`
+  if (!/^[\w@%+:,./-]+$/.test(path)) return `'${path.replaceAll("'", `'\\''`)}'`
+  return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
 }
 
 /** ★ This environment without what belongs to our own service, for the profile `configDirVar` answered */

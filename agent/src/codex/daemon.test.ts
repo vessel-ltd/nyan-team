@@ -44,6 +44,11 @@ class FakeDaemon {
   silentTurnStart = false
   /** `turn/start` answers with this error instead of a turn */
   turnStartError: { code: number; message: string } | undefined
+  threadStartError: { code: number; message: string } | undefined
+  unarchiveFails = false
+  silentArchive = false
+  /** `config/read` answers with this (unset = an error) */
+  config: Record<string, unknown> | undefined
   /** `thread/turns/list` answers with this page (unset = the method is unknown, as right after a thread starts) */
   turnsPage: Record<string, unknown> | undefined
   /** Called as `thread/turns/list` is answered (a test can hold the next write from here) */
@@ -164,6 +169,34 @@ class FakeDaemon {
         if (this.turnStartError) push(JSON.stringify({ id: msg.id, error: this.turnStartError }))
         else reply({ turn: { id: 'turn-new', status: 'inProgress', items: [] } })
         break
+      case 'thread/start': {
+        if (this.threadStartError) {
+          push(JSON.stringify({ id: msg.id, error: this.threadStartError }))
+          break
+        }
+        const made = thread('new-1', { cwd: params.cwd, threadSource: params.threadSource, preview: '' })
+        this.threads.set('new-1', made)
+        reply({ thread: made })
+        this.notify('thread/started', { thread: made })
+        break
+      }
+      case 'thread/archive':
+        if (this.silentArchive) break
+        this.threads.delete(String(params.threadId))
+        reply({})
+        this.notify('thread/status/changed', { threadId: params.threadId, status: { type: 'notLoaded' } })
+        break
+      case 'thread/unarchive':
+        if (this.unarchiveFails) push(JSON.stringify({ id: msg.id, error: { code: -32603, message: 'locked' } }))
+        else reply({ thread: {} })
+        break
+      case 'thread/delete':
+        reply({})
+        break
+      case 'config/read':
+        if (this.config) reply({ config: this.config })
+        else push(JSON.stringify({ id: msg.id, error: { code: -32603, message: 'no' } }))
+        break
       default:
         push(JSON.stringify({ id: msg.id, error: { code: -32601, message: 'unknown' } }))
     }
@@ -178,6 +211,10 @@ class FakeDaemon {
   /** Drops the line (the oldest open connection) */
   drop(why: WsClosed = { reason: 'eof' }): void {
     this.#open[0]?.end(why)
+  }
+  /** Drops the newest open connection (a side one) */
+  dropLast(): void {
+    this.#open.at(-1)?.end({ reason: 'eof' })
   }
   methods(): string[] {
     return this.received.map((m) => String(m.method))
@@ -2092,4 +2129,139 @@ test('★ compact (and send): queued behind a slow line, it is not written once 
     line.stop()
     await line.done
   }
+})
+
+// ── started from the phone (2027-01-01 / docs/CODEX.md §8) ───────────────────────────────────────────────────
+
+const sentTo = (w: World, method: string): unknown[] => w.daemon.received.filter((m) => m.method === method).map((m) => m.params)
+
+test('★★★ start: the folder, "user" and the time it stays open — never a sandbox, approval policy or model; on a connection of its own', async () => {
+  const w = world()
+  const line = start(w)
+  await until(() => line.health().state === 'connected', 'connected')
+  const created: string[] = []
+  assert.deepEqual(await line.start('/home/user/proj', 'do it', { created: (id) => created.push(id) }), { ok: true, threadId: 'new-1' })
+  // ⚠️⚠️ A writable `sandbox` here makes Codex write the folder into config.toml as trusted (measured on 0.180.0)
+  assert.deepEqual(sentTo(w, 'thread/start'), [{ cwd: '/home/user/proj', threadSource: 'user', config: { thread_unload_delay_secs: 604_800 } }])
+  assert.deepEqual(sentTo(w, 'turn/start'), [{ threadId: 'new-1', input: [{ type: 'text', text: 'do it' }] }])
+  assert.deepEqual(created, ['new-1'])
+  const [main, side] = w.daemon.log
+  assert.ok(!main!.received.some((m) => m.method === 'thread/start'), 'the line would be subscribed to it')
+  assert.equal(side!.closed, true, 'the connection that started it is left open')
+  await until(() => line.lists('new-1'), 'a row')
+})
+
+test('★★ start: a refused message takes the empty thread away; one that may have been taken stays', async () => {
+  const w = world()
+  const line = startLine(w, {}, 30)
+  started.push(line)
+  await until(() => line.health().state === 'connected', 'connected')
+  w.daemon.turnStartError = { code: -32600, message: 'SECRET words' }
+  assert.deepEqual(await line.start('/p', 'x'), { ok: false, reason: 'failed', detail: 'error -32600' })
+  assert.deepEqual(sentTo(w, 'thread/delete'), [{ threadId: 'new-1' }])
+  w.daemon.turnStartError = undefined
+  w.daemon.silentTurnStart = true
+  assert.deepEqual(await line.start('/p', 'x'), { ok: false, reason: 'unsure', detail: 'timeout-unknown' })
+  assert.equal(sentTo(w, 'thread/delete').length, 1, 'a conversation that may be running was deleted')
+  w.daemon.threadStartError = { code: -32603, message: 'no' }
+  assert.deepEqual(await line.start('/p', 'x'), { ok: false, reason: 'failed', detail: 'error -32603' })
+  assert.equal(sentTo(w, 'turn/start').length, 2)
+})
+
+test('start: no daemon ⇒ says so, connects to nothing', async () => {
+  const w = world({ type: 'absent' })
+  const line = start(w)
+  assert.deepEqual(await line.start('/p', 'x'), { ok: false, reason: 'not-running' })
+  assert.equal(await line.trustedFolders(), undefined)
+  assert.equal(w.daemon.connections, 0)
+})
+
+test('★★ end: archived and taken out again; never while it works or waits; its record left in the archive is told', async () => {
+  const w = world()
+  for (const [id, status] of [['idle', { type: 'idle' }], ['failed', { type: 'systemError' }], ['busy', { type: 'active', activeFlags: [] }], ['waiting', WAITING]] as const) w.daemon.threads.set(id, thread(id, { status }))
+  const closed: string[] = []
+  const line = start(w, { closed })
+  await until(() => line.rows().length === 4, 'the snapshot')
+  for (const id of ['busy', 'waiting']) assert.deepEqual(await line.end(id), { ok: false, reason: 'busy' }, id)
+  assert.deepEqual(await line.end('nobody'), { ok: false, reason: 'not-listed' })
+  assert.deepEqual(sentTo(w, 'thread/archive'), [])
+  assert.deepEqual(await line.end('idle'), { ok: true, kept: true })
+  w.daemon.unarchiveFails = true
+  assert.deepEqual(await line.end('failed'), { ok: true, kept: false })
+  assert.deepEqual(sentTo(w, 'thread/archive'), [{ threadId: 'idle' }, { threadId: 'failed' }])
+  assert.deepEqual(sentTo(w, 'thread/unarchive'), [{ threadId: 'idle' }, ...Array(4).fill({ threadId: 'failed' })])
+  assert.deepEqual(closed.map((id) => line.threadOf(id)), ['idle', 'failed'])
+  assert.deepEqual(line.rows().map((r) => line.threadOf(r.sessionId)).sort(), ['busy', 'waiting'])
+})
+
+test('★★ trustedFolders: only those marked "trusted"', async () => {
+  const w = world()
+  const line = start(w)
+  await until(() => line.health().state === 'connected', 'connected')
+  assert.equal(await line.trustedFolders(), undefined, 'cannot be asked ≠ none')
+  w.daemon.config = { projects: { '/a': { trust_level: 'trusted' }, '/b': { trust_level: 'untrusted' }, '/c': {}, relative: { trust_level: 'trusted' }, '/d': null } }
+  assert.deepEqual(await line.trustedFolders(), ['/a'])
+  w.daemon.config = {}
+  assert.deepEqual(await line.trustedFolders(), [])
+})
+
+test('★ a thread with nothing to call it by is read again when its status moves (nobody names one started from the phone)', async () => {
+  const w = world()
+  w.daemon.threads.set('t1', thread('t1', { preview: '' }))
+  const line = start(w)
+  await until(() => line.rows().length === 1, 'the snapshot')
+  assert.equal(line.rows()[0]!.titleSource, 'fallback')
+  w.daemon.threads.set('t1', thread('t1', { preview: 'fix the login', status: { type: 'active', activeFlags: [] } }))
+  w.daemon.notify('thread/status/changed', { threadId: 't1', status: { type: 'active', activeFlags: [] } })
+  await until(() => line.rows()[0]!.title === 'fix the login', 'its first message as the title')
+  // ⚠️ What was typed: a push never carries it (`titleSource`)
+  assert.equal(line.rows()[0]!.titleSource, 'prompt')
+  const reads = sentTo(w, 'thread/read').length
+  w.daemon.notify('thread/status/changed', { threadId: 't1', status: { type: 'idle' } })
+  await until(() => line.rows()[0]!.status === 'done', 'done')
+  assert.equal(sentTo(w, 'thread/read').length, reads, 'read again though it has a title')
+})
+
+test('★★★ start: not ready once connected (turned off meanwhile, or too late) ⇒ nothing is started', async () => {
+  const w = world()
+  const line = start(w)
+  await until(() => line.health().state === 'connected', 'connected')
+  assert.equal((await line.start('/p', 'x', { ready: async () => false })).ok, false)
+  assert.deepEqual(sentTo(w, 'thread/start'), [])
+})
+
+test('★★ end, compact, send: refused while its first message is on the way (a refused one is deleted, and "End" promised to keep the record)', async () => {
+  const w = world()
+  const line = startLine(w, {}, 60)
+  started.push(line)
+  await until(() => line.health().state === 'connected', 'connected')
+  w.daemon.silentTurnStart = true
+  const starting = line.start('/p', 'x')
+  await until(() => line.lists('new-1') && sentTo(w, 'turn/start').length === 1, 'its row')
+  for (const press of [line.end('new-1'), line.compact('new-1'), line.send('new-1', 'x')]) assert.deepEqual(await press, { ok: false, reason: 'busy' })
+  await starting
+  assert.deepEqual(await line.end('new-1'), { ok: true, kept: true })
+})
+
+test('★★ end: no answer to the archiving ⇒ it is taken out of the archive all the same', async () => {
+  for (const archived of [true, false]) {
+    const w = world()
+    w.daemon.threads.set('t1', thread('t1'))
+    const line = startLine(w, {}, 30)
+    started.push(line)
+    await until(() => line.rows().length === 1, 'the snapshot')
+    w.daemon.silentArchive = true
+    w.daemon.unarchiveFails = !archived
+    assert.deepEqual(await line.end('t1'), archived ? { ok: true, kept: true } : { ok: false, reason: 'failed', detail: 'timeout-unknown' })
+  }
+})
+
+test('★★ start: its connection drops before the message went out ⇒ the line takes the empty thread away', async () => {
+  const w = world()
+  const line = start(w)
+  await until(() => line.health().state === 'connected', 'connected')
+  const res = await line.start('/p', 'x', { created: () => w.daemon.dropLast() })
+  assert.equal(res.ok, false)
+  assert.deepEqual(sentTo(w, 'turn/start'), [])
+  assert.deepEqual(sentTo(w, 'thread/delete'), [{ threadId: 'new-1' }])
 })

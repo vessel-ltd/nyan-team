@@ -11,7 +11,7 @@ import { describeAccounts } from '../claude/sessions.ts'
 import { machineName } from '../machine.ts'
 import { codexEnabled, codexHealth } from '../codex/run.ts'
 import { peerPlan } from '../teamPeer.ts'
-import { startUnavailable } from '../claude/start.ts'
+import { startBlocked } from './start.ts'
 
 /**
  * ★★ Features this agent has. **When you add an endpoint, add it here too.**
@@ -66,9 +66,9 @@ export async function health(): Promise<AgentHealth> {
     // ★ `agy-log-follow`: agy rows are listed and followed (always on: there is nothing to start; no agy ⇒ no rows)
     features: [
       ...AGENT_FEATURES,
-      ...(codexEnabled() ? (['codex-sessions', 'codex-log-follow', 'codex-send', 'codex-auto-approve', 'codex-interrupt', 'codex-compact'] as const) : []),
+      ...(codexEnabled() ? (['codex-sessions', 'codex-log-follow', 'codex-send', 'codex-auto-approve', 'codex-interrupt', 'codex-compact', 'codex-exit'] as const) : []),
       // ★ `GET` / `POST /start`: only while it is on in config.json and this PC can do it (`claude/start.ts`)
-      ...((await startUnavailable()) === undefined ? (['start-session'] as const) : []),
+      ...((await startBlocked()) === undefined ? (['start-session'] as const) : []),
       'agy-log-follow',
       'agy-send',
       'agy-interrupt',

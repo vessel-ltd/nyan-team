@@ -34,6 +34,7 @@ import type {
   RevokeResult,
   StartOptions,
   StartResult,
+  StartTool,
 } from '../../../shared/types.ts'
 import { endpointRoute, type AgentEndpoint } from '../endpoints.ts'
 import { idbKeyStore, loadIdentity } from '../identity.ts'
@@ -186,7 +187,7 @@ export interface Transport {
   /** ★ What a new session can be started with on this PC (`start-session`) */
   startOptions(): Promise<StartOptions>
   /** ★ Start one. ⚠️ `folder` is an id from `startOptions`, never a path */
-  startSession(body: { tool: 'claude'; account: string; folder: string; text: string }): Promise<StartResult>
+  startSession(body: { tool: StartTool; account: string; folder: string; text: string }): Promise<StartResult>
   /**
    * ★ The phone's team controls (2026-11-29 / docs/TEAM.md §11 / `team-controls`). Each names the **session** the user
    *   acted on (the agent finds its team): the lead's team ends, or the member leaves.

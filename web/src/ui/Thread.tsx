@@ -1289,7 +1289,7 @@ export function Thread({
           )}
         </p>
       ) : null}
-      {showNoAnswerable && session?.background && agentFeatures?.includes('dismiss-dialog') ? (
+      {showNoAnswerable && session?.background && !isCodex(session) && agentFeatures?.includes('dismiss-dialog') ? (
         /* ★ A background session has no screen on the PC: say what can be done from here (2026-12-30 / `dismissDialog`) */
         <div class="notice warn">
           {t(

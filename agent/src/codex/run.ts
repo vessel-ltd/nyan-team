@@ -11,12 +11,12 @@ import { codexMemberLimited } from '../teamHooks.ts'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import type { CodexLineHealth, LogPage, NotifyFields, SessionSummary, ToolUsage } from '../../../shared/types.ts'
+import type { CodexLineHealth, LogPage, NotifyFields, SessionSummary, StartAccount, ToolUsage } from '../../../shared/types.ts'
 import { codexLoginBetween, codexUsageOf } from '../usage.ts'
 import type { CodexConfig } from '../config.ts'
 import { autoApproveFor } from '../autoApprove.ts'
 import { askCodexQuestion, offerCodexCard, offerCodexFileChange } from './cards.ts'
-import { codexSessionPrefix, startCodexDaemonLine, type CodexDaemonLine, type CodexSendResult, type CodexInterruptResult, type CodexHome, type DaemonDeps, type DaemonHooks, type SocketLook } from './daemon.ts'
+import { codexSessionPrefix, startCodexDaemonLine, type CodexDaemonLine, type CodexEndResult, type CodexSendResult, type CodexInterruptResult, type CodexHome, type DaemonDeps, type DaemonHooks, type SocketLook } from './daemon.ts'
 import { CodexLogs, type CodexLogSource } from './log.ts'
 import { itemEntries } from './history.ts'
 import { ContextCache, isRolloutPath } from './context.ts'
@@ -24,6 +24,10 @@ import { CodexNotifier } from './notify.ts'
 import { connectWsUds } from './wsUds.ts'
 import { t } from '../../../shared/i18n.ts'
 import { CODEX_START_MARK } from './marks.ts'
+import { StartedThreads } from './started.ts'
+import { shellPath } from '../claude/background.ts'
+import { listedFolder, MAX_FOLDERS, type Folder, type StartFailure } from '../claude/start.ts'
+import { startSetting } from '../config.ts'
 
 /** How often the follow watch looks at threads that are being viewed */
 export const CODEX_FOLLOW_TICK_MS = 1500
@@ -132,6 +136,9 @@ const realDeps: DaemonDeps = {
 let lines: CodexDaemonLine[] = []
 let enabled = false
 let logs = new CodexLogs()
+/** ★ The conversations started from the phone, and the home behind each line (`codexStart`) */
+let started = new StartedThreads()
+const homeOf = new WeakMap<CodexDaemonLine, string>()
 
 export interface StartCodexOptions {
   machine: string
@@ -185,6 +192,10 @@ export function startCodex(cfg: CodexConfig | undefined, opts: StartCodexOptions
   opts.hooks?.log?.(`${CODEX_START_MARK}${homes.length} name=${cfg?.clientName ?? DEFAULT_CLIENT_NAME}`)
   enabled = homes.length > 0
   const deps = opts.deps ?? realDeps
+  // ⚠️ A new one: what it remembers is of this run's state directory
+  started = new StartedThreads()
+  const mine = started
+  void mine.load()
   lines = homes.map((home) => {
     // ★ One notifier per line; it only ever sees that line's threads
     let notifier: CodexNotifier | undefined
@@ -202,6 +213,17 @@ export function startCodex(cfg: CodexConfig | undefined, opts: StartCodexOptions
           if (announced) return
           announced = true
           opts.hooks?.log?.(codexNotice(cfg?.clientName ?? DEFAULT_CLIENT_NAME))
+        },
+        // ★ Closed ⇒ no longer one the phone started: opened on the PC later, it has a window there
+        onClosed: (sessionId) => {
+          void mine.dropWhere((id) => id === sessionId)
+          opts.hooks?.onClosed?.(sessionId)
+        },
+        onLoadedSnapshot: (prefix, loaded, closedHere) => {
+          // ★ Seen open here and gone: over for certain, however new
+          void mine.dropWhere((id) => closedHere.has(id))
+          void mine.dropMissing((id) => id.startsWith(prefix) && !loaded.has(id))
+          opts.hooks?.onLoadedSnapshot?.(prefix, loaded, closedHere)
         },
         // ⚠️ `change.thread.id` is the bare thread id (the notifier works per line); rows and auto-approve use the row id
         onStatus: (change) => {
@@ -243,6 +265,7 @@ export function startCodex(cfg: CodexConfig | undefined, opts: StartCodexOptions
         ...(opts.hooks?.log ? { log: opts.hooks.log } : {}),
       })
     }
+    homeOf.set(line, home.id)
     return line
   })
   return lines.length
@@ -286,7 +309,21 @@ async function isAbsent(path: string): Promise<boolean> {
   }
 }
 
+/** ★ What to type on the PC to open a conversation started from the phone (shown there, as for a Claude one) */
+export function codexResumeCommand(threadId: string, homeDir: string, home = homedir()): string | undefined {
+  if (!/^[0-9a-f-]{36}$/.test(threadId)) return undefined
+  return `${homeDir === join(home, '.codex') ? '' : `CODEX_HOME=${shellPath(homeDir, home)} `}codex resume ${threadId}`
+}
+
+function resumeOf(sessionId: string): { attach?: string } {
+  const found = locate(sessionId)
+  const attach = found && codexResumeCommand(found.threadId, homeOf.get(found.line) ?? '')
+  return attach === undefined ? {} : { attach }
+}
+
 export async function codexRows(): Promise<SessionSummary[]> {
+  // ⚠️ Read before the first list: right after this agent started, the mark would be missing
+  await started.load()
   const live = lines.flatMap((l) => l.rows())
   const paths = new Map(lines.flatMap((l) => [...l.rolloutPaths()]))
   const tokens = await contexts.lookup([...paths.values()])
@@ -308,6 +345,7 @@ export async function codexRows(): Promise<SessionSummary[]> {
     return {
       ...r,
       ...(unsent.has(r.sessionId) ? { unsent: true as const } : {}),
+      ...(started.has(r.sessionId) ? { background: true as const, ...resumeOf(r.sessionId) } : {}),
       ...(n === undefined ? {} : { contextTokens: n }),
       ...(set?.model ? { model: set.model } : {}),
       ...(set?.effort ? { effort: set.effort } : {}),
@@ -433,6 +471,102 @@ export async function codexCompact(sessionId: string): Promise<CodexSendResult |
   const found = locate(sessionId)
   if (!found) return undefined
   return found.line.compact(found.threadId)
+}
+
+/* ==================== Starting one from the phone (docs/CODEX.md §8) ==================== */
+
+/** ★ The homes that exist on this PC, by the name the phone picks them by. ⚠️ No home ⇒ no Codex here: not offered at all */
+async function startLines(): Promise<{ line: CodexDaemonLine; account: string }[]> {
+  const found = await Promise.all(
+    lines.map(async (line) => {
+      const dir = homeOf.get(line)
+      const there = dir !== undefined && (await stat(dir).then((s) => s.isDirectory(), () => false))
+      // ⚠️ Two homes can share a label: then the path tells them apart
+      return there ? [{ line, account: codexLabelShared(line.label) ? shellPath(dir) : line.label }] : []
+    }),
+  )
+  return found.flat()
+}
+
+/** Whether this PC has a Codex to start conversations with (its daemon may not run yet) */
+export async function codexStartable(): Promise<boolean> {
+  return (await startLines()).length > 0
+}
+
+/**
+ * ⚠️⚠️ Only folders trusted in Codex on this PC. For one that is not, Codex itself would fall back to read-only; it is not
+ *    offered so that the phone never decides about a folder nobody decided about on the PC (as for Claude).
+ */
+async function codexFolders(line: CodexDaemonLine): Promise<Folder[] | undefined> {
+  const paths = await line.trustedFolders()
+  if (!paths) return undefined
+  const used = new Map<string, string>()
+  for (const r of [...line.rows(), ...line.historyRows()]) if ((used.get(r.cwd) ?? '') < r.lastActivity) used.set(r.cwd, r.lastActivity)
+  const found = await Promise.all(paths.map((path) => listedFolder(path, used.get(path))))
+  return found
+    .filter((f): f is Folder => f !== undefined)
+    .sort((a, b) => (b.lastUsed ?? '').localeCompare(a.lastUsed ?? '') || a.path.localeCompare(b.path))
+    .slice(0, MAX_FOLDERS)
+}
+
+/** ★ What can be picked. `undefined`: no Codex on this PC / `running: false`: nobody opened it since the PC started */
+export async function codexStartAccounts(): Promise<{ accounts: StartAccount[]; running: boolean } | undefined> {
+  const all = await startLines()
+  if (all.length === 0) return undefined
+  const read = await Promise.all(all.map(async ({ line, account }) => ({ account, folders: await codexFolders(line) })))
+  return {
+    running: read.some((r) => r.folders !== undefined),
+    accounts: read.flatMap(({ account, folders }) =>
+      folders && folders.length > 0 ? [{ account, folders: folders.map(({ dir: _dir, ...f }) => f) }] : [],
+    ),
+  }
+}
+
+/** ⚠️ With the daemon's two deadlines (`daemon.ts`) and the wait for the row, under the phone's `START_WAIT_MS` */
+const START_BEFORE_MS = 8_000
+
+export type CodexStartOutcome = { ok: true; sessionId?: string } | { ok: false; reason: StartFailure }
+
+/** ⚠️ `text` was checked by the route. ⚠️⚠️ The list is built again here, as for Claude (`startSession`) */
+export async function codexStart(account: string, folder: string, text: string): Promise<CodexStartOutcome> {
+  const began = Date.now()
+  const line = (await startLines()).find((l) => l.account === account)?.line
+  if (!line) return { ok: false, reason: 'no-folder' }
+  const folders = await codexFolders(line)
+  if (!folders) return { ok: false, reason: 'not-running' }
+  const picked = folders.find((f) => f.id === folder)
+  if (!picked) return { ok: false, reason: 'no-folder' }
+  const mine = started
+  let off = false
+  let noted: Promise<void> | undefined
+  const res = await line.start(picked.dir, text, {
+    // ⚠️ Again right before it starts: turned off while this request was waiting. ⚠️ Nor once so late that the phone would
+    //    give up before the answer: the person would start it a second time
+    ready: async () => {
+      off = !(await startSetting()).enabled
+      return !off && Date.now() - began < START_BEFORE_MS
+    },
+    created: (threadId) => (noted = mine.add(line.sessionIdOf(threadId))),
+  })
+  // ⚠️ Written before "started" is answered: a restart right after must still know it
+  await noted
+  if (off) return { ok: false, reason: 'off' }
+  if (!res.ok) {
+    // ⚠️ The kind and the code only: the daemon's message may quote what was written
+    console.log(`[start] codex did not start: ${res.reason}${res.detail ? ` (${res.detail})` : ''}`)
+    return { ok: false, reason: res.reason }
+  }
+  const until = Date.now() + 3000
+  while (!line.lists(res.threadId) && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+  return { ok: true, ...(line.lists(res.threadId) ? { sessionId: line.sessionIdOf(res.threadId) } : {}) }
+}
+
+/** ★ End one the phone started. `undefined` = not such a one (it has a window on the PC, or is not listed) */
+export async function codexEnd(sessionId: string): Promise<CodexEndResult | undefined> {
+  await started.load()
+  const found = locate(sessionId)
+  if (!found || !started.has(sessionId)) return undefined
+  return found.line.end(found.threadId)
 }
 
 /** Stop the running turn of a Codex row, or `undefined` if no line lists it right now (= not ours). */

@@ -31,6 +31,7 @@ import type {
   SessionsPage,
   StartOptions,
   StartResult,
+  StartTool,
 } from '../../../shared/types.ts'
 import { START_WAIT_MS, sendTimeoutMs, UPLOAD_CHUNK_TIMEOUT_MS, type UploadFinishResult, type UploadStartResult } from '../../../shared/types.ts'
 import type { AgentEndpoint } from '../endpoints.ts'
@@ -234,7 +235,8 @@ export class AgentTransport implements Transport {
    * ⚠️ Must be POST (with GET, just following a link could end the session).
    */
   runCommand(sessionId: string, id: CommandId): Promise<CommandResult> {
-    return this.post<CommandResult>(`/sessions/${encodeURIComponent(sessionId)}/command`, { id })
+    // ⚠️ Ending can take a while (a Codex one is archived, then taken out of the archive again)
+    return this.#call<CommandResult>('POST', `/sessions/${encodeURIComponent(sessionId)}/command`, { id }, id === 'exit' ? START_WAIT_MS : undefined)
   }
 
   /**
@@ -264,7 +266,7 @@ export class AgentTransport implements Transport {
     return this.get<StartOptions>('/start')
   }
 
-  startSession(body: { tool: 'claude'; account: string; folder: string; text: string }): Promise<StartResult> {
+  startSession(body: { tool: StartTool; account: string; folder: string; text: string }): Promise<StartResult> {
     // ★ Longer than the PC takes at most: "timed out" for one that started invites a second one
     return this.#call<StartResult>('POST', '/start', { ...body }, START_WAIT_MS)
   }
