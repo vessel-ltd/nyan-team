@@ -250,7 +250,15 @@ async function main() {
       }
     }
     console.error(t('✗ launchd に登録しましたが、動き続けていることを確かめられませんでした', '✗ Registered with launchd, but could not confirm that it keeps running'))
-    // ⚠️ Name the most likely cause (an agent started without the service is still around)
+    // ★★ 2026-12-31 (a real mac): while macOS waits to restart for a software update (an app refused to quit), launchd takes the
+    //    job and never starts it (`pending spawn, domain in on-demand-only mode`), and agent.log stays empty
+    console.error(
+      t(
+        '  ⚠️ mac がソフトウェアアップデートの再起動を待っていると、起動しないことがあります。その場合は、mac を再起動してログインしてから、もう一度やり直してください（更新なら nyan update）',
+        '  ⚠️ It may not start while the Mac is waiting to restart for a software update. If so, restart the Mac, log in, and run this again (for an update: nyan update)',
+      ),
+    )
+    // ⚠️ Another cause (an agent started without the service is still around)
     console.error(t('  ⚠️ npm start で起こした agent が別のタブに残っていたら、Ctrl-C で止めてください（ポートを握っています）', '  ⚠️ If an agent started with npm start is still running in another tab, stop it with Ctrl-C (it holds the port)'))
     console.error(t(`  ログを見てください: ${h.logs}`, `  Check the log: ${h.logs}`))
     process.exit(1)

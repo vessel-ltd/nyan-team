@@ -68,7 +68,7 @@ export async function health(): Promise<AgentHealth> {
       ...AGENT_FEATURES,
       ...(codexEnabled() ? (['codex-sessions', 'codex-log-follow', 'codex-send', 'codex-auto-approve', 'codex-interrupt', 'codex-compact'] as const) : []),
       // ★ `GET` / `POST /start`: only while it is on in config.json and this PC can do it (`claude/start.ts`)
-      ...(startUnavailable() === undefined ? (['start-session'] as const) : []),
+      ...((await startUnavailable()) === undefined ? (['start-session'] as const) : []),
       'agy-log-follow',
       'agy-send',
       'agy-interrupt',

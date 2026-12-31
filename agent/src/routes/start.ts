@@ -22,14 +22,15 @@ import { inboxRefusal } from './message.ts'
 const UNAVAILABLE: Record<StartUnavailable, () => string> = {
   off: () =>
     t(
-      'この PC では、スマホからセッションを始める機能がオフです（PC の config.json の "start" でオンにします）。',
-      'Starting sessions from the phone is off on this PC (turn it on with "start" in config.json on the PC).',
+      'この PC では、スマホからセッションを始める機能がオフです（PC で nyan new-session on を打つとオンになります）。',
+      'Starting sessions from the phone is off on this PC (turn it on with nyan new-session on, on the PC).',
     ),
   platform: () => t('この PC では、まだスマホからセッションを始められません。', 'Sessions cannot be started from the phone on this PC yet.'),
   'no-claude': () => t('この PC で claude が見つかりません。', 'claude was not found on this PC.'),
 }
 
 const FAILURE: Record<StartFailure, () => [number, string]> = {
+  off: () => [403, UNAVAILABLE.off()],
   'no-folder': () => [409, t('そのフォルダは選べなくなりました。選び直してください。', 'That folder can no longer be picked. Choose again.')],
   'not-trusted': () => [
     409,
@@ -45,13 +46,13 @@ const FAILURE: Record<StartFailure, () => [number, string]> = {
   ],
 }
 
-function ready(): void {
-  const why = startUnavailable()
+async function ready(): Promise<void> {
+  const why = await startUnavailable()
   if (why) throw new HttpError(why === 'off' ? 403 : 409, UNAVAILABLE[why]())
 }
 
 export async function startOptions(): Promise<StartOptions> {
-  ready()
+  await ready()
   return { tools: [{ tool: 'claude', accounts: await startAccounts(await discoverConfigDirs(config().configDirs)) }] }
 }
 
@@ -59,7 +60,7 @@ export async function startOptions(): Promise<StartOptions> {
 let starting = false
 
 export async function startRoute(ctx: Ctx): Promise<StartResult> {
-  ready()
+  await ready()
   const body = await readJsonBody<{ tool?: unknown; account?: unknown; folder?: unknown; text?: unknown }>(ctx.req)
   if (body.tool !== 'claude') throw new HttpError(400, t('その種類のセッションは始められません。', 'That kind of session cannot be started.'))
   const text = typeof body.text === 'string' ? body.text.trim() : ''

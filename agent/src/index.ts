@@ -42,6 +42,7 @@ import { withPendingPerms } from './permission.ts'
 import { toPushPayload } from './routes/hook.ts'
 import { broadcast, followedSessions, notifyFollowers } from './events.ts'
 import { noteFirstSeen, pendingCount } from './permission.ts'
+import { startUnavailable } from './claude/start.ts'
 import { config, configProblem, loadConfig } from './config.ts'
 import { loadAgentKey } from './deviceKey.ts'
 import { devicesBroken, listDevices, loadDevices } from './devices.ts'
@@ -457,6 +458,10 @@ async function main(): Promise<void> {
     console.log(t(`[agent] listening http://${cfg.host}:${cfg.port}  (loopback のみ)`, `[agent] listening http://${cfg.host}:${cfg.port}  (loopback only)`))
     console.log(`[agent] state: ${stateDir()}`)
     startFlushing()
+    // ★ On by default (2026-12-31): the PC says so, with the way off
+    void startUnavailable().then((why) => {
+      if (why === undefined) console.log(t('[start] スマホから新しいセッションを始められます（オフにする: nyan new-session off）', '[start] New sessions can be started from the phone (turn it off: nyan new-session off)'))
+    })
     if (seeded > 0) console.log(t(`[agent] hook 状態を ${seeded} 件復元しました`, `[agent] Restored ${seeded} hook states`))
     if (devMode()) {
       console.log(t('[agent] ⚠️ DEV モード: 身元ヘッダ無しのアクセスを許可しています', '[agent] ⚠️ DEV mode: allowing access without identity headers'))

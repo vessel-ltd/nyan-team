@@ -31,6 +31,8 @@ export const PASSTHROUGH = {
   pending: 'scripts/pending.mjs',
   keys: 'scripts/keys-status.mjs',
   uninstall: 'scripts/uninstall.mjs',
+  // ★ Starting sessions from the phone, on or off (2026-12-31)
+  'new-session': 'scripts/new-session.mjs',
   // ★ Teams (`/nyan-team` / docs/TEAM.md): a lead session directs other sessions
   team: 'scripts/team.mjs',
 }
@@ -134,6 +136,28 @@ export function helpDetail() {
       `nyan pending — whether an approval is pending
 
   Exit code: 0 none / 1 pending / 2 agent is stopped / 3 could not check
+`,
+    ),
+    'new-session': t(
+      `nyan new-session [on|off] — スマホから新しいセッションを始められるか
+
+  nyan new-session       いまオンかオフか
+  nyan new-session on    始められるようにする
+  nyan new-session off   始められないようにする（スマホのボタンも消えます）
+
+  すぐに効きます（再起動は要りません・承認待ちも消えません）。最初はオンです。
+  オンの間は、登録済みのスマホから、この PC でいつでも作業を始められます。
+  Linux と WSL（systemd 254 以上）だけです。mac ではまだ使えません。
+`,
+      `nyan new-session [on|off] — whether the phone can start new sessions here
+
+  nyan new-session       is it on or off
+  nyan new-session on    allow it
+  nyan new-session off   do not allow it (the button on the phone goes away too)
+
+  It takes effect at once (no restart, no approval is lost). It is on by default.
+  While it is on, a paired phone can start work on this PC at any time.
+  Linux and WSL (systemd 254 or later) only. Not on a Mac yet.
 `,
     ),
     team: t(
@@ -243,6 +267,7 @@ export function helpText() {
   nyan logs        ログを見る（-f で追いかける）
   nyan pending     承認待ちがあるか
   nyan keys        打鍵の入口の確認
+  nyan new-session スマホから新しいセッションを始められるか（on / off）
   nyan team        管理役のセッションからほかのセッションを使う（/nyan-team）
   nyan login       アカウントにログインする（いまは要りません）
   nyan logout      ログアウトする（このマシンをアカウントから外す）
@@ -263,6 +288,7 @@ export function helpText() {
   nyan logs        show logs (-f to follow)
   nyan pending     whether an approval is pending
   nyan keys        check the keystroke path
+  nyan new-session whether the phone can start new sessions here (on / off)
   nyan team        direct other sessions from a lead session (/nyan-team)
   nyan login       sign in to an account (not needed now)
   nyan logout      sign out (removes this machine from the account)
@@ -416,9 +442,15 @@ function run(argv, opts = {}) {
  * ★ Whether **our** agent answers on its port: GET /health with the hook token returns JSON naming an agent version.
  *   Anything else (refused, no answer, another server's page) is "not up".
  */
-export function isOurAgent(stateDir, timeoutMs = 3000) {
+export async function isOurAgent(stateDir, timeoutMs = 3000) {
+  return (await agentHealth(stateDir, timeoutMs)) !== undefined
+}
+
+/** What our agent answers to GET /health (`undefined` = "not up", as above) */
+export function agentHealth(stateDir, timeoutMs = 3000) {
   let port = Number(process.env.NYAN_REMOTE_PORT)
-  if (!port) {
+  // ⚠️ The agent ignores a port that is not one; passing it on would throw here
+  if (!(Number.isInteger(port) && port > 0 && port < 65536)) {
     try {
       port = Number(JSON.parse(readFileSync(join(stateDir, 'config.json'), 'utf8')).port) || 7777
     } catch {
@@ -444,22 +476,22 @@ export function isOurAgent(stateDir, timeoutMs = 3000) {
     const req = httpRequest({ host: '127.0.0.1', port, path: '/health', method: 'GET', headers: token ? { 'x-nyan-remote-token': token } : {} }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
-      res.on('error', () => done(false))
-      res.on('aborted', () => done(false))
+      res.on('error', () => done(undefined))
+      res.on('aborted', () => done(undefined))
       res.on('end', () => {
         try {
           const j = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-          done(res.statusCode === 200 && typeof j?.agentVersion === 'string')
+          done(res.statusCode === 200 && typeof j?.agentVersion === 'string' ? j : undefined)
         } catch {
-          done(false)
+          done(undefined)
         }
       })
     })
     const timer = setTimeout(() => {
       req.destroy()
-      done(false)
+      done(undefined)
     }, timeoutMs)
-    req.on('error', () => done(false))
+    req.on('error', () => done(undefined))
     req.end()
   })
 }
@@ -661,6 +693,8 @@ async function update(args) {
     console.log(t(`★ 常駐させていないので、agent は自分で起こし直してください: ${hints(kind).start}`, `★ No background service here, so restart the agent yourself: ${hints(kind).start}`))
   }
   console.log(t(`✔ 更新しました（版 ${versionOf(ROOT)}）`, `✔ Updated (version ${versionOf(ROOT)})`))
+  // ⚠️ The installer says it itself (`install.sh`)
+  if (isGit) run([process.execPath, join(ROOT, 'scripts', 'new-session.mjs'), '--notice'])
   return 0
 }
 
@@ -685,6 +719,8 @@ async function status() {
   // ⚠️ Loaded only here: every other command (uninstall, help…) must not depend on the agent's sources being there
   const { inspectConfig } = await import('../agent/src/config.ts')
   for (const line of codexStatusLines(await inspectConfig(), recent)) console.log(line)
+  const { statusLine } = await import('./new-session.mjs')
+  console.log(await statusLine())
   for (const line of await typingStatusLines(homedir())) console.log(line)
   return 0
 }

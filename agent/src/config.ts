@@ -63,9 +63,11 @@ export interface Config {
    */
   codex?: CodexConfig
   /**
-   * ★★ Starting sessions from the phone (2026-12-30 / `claude/start.ts`). **Off unless `enabled` is true.**
+   * ★★ Starting sessions from the phone (2026-12-30 / `claude/start.ts`). **On unless `enabled` is false** (2026-12-31 /
+   *    user decision; it was off at first).
    * ⚠️⚠️ On, a phone paired with this PC can work on it at any time, not only while a session is open here.
-   *    ⇒ Only this file turns it on; no endpoint does.
+   *    ⇒ Only this file (`nyan new-session on|off`) changes it; no endpoint does.
+   * ⚠️ Read it with `startSetting()`, never from the loaded config: it takes effect without a restart.
    */
   start?: StartConfig
 }
@@ -245,7 +247,8 @@ export async function loadConfig(): Promise<Config> {
         : { reason: invalid ?? '', detail: invalid ?? '', path: statePath(FILE), kind: 'invalid' }
     // ⚠️⚠️ Codex is off while the config cannot be used (codex round 13, high #1): Codex is on by default, so a broken
     //    or invalid file would otherwise connect to the user's Codex daemon even when it says `"enabled": false`.
-    const locked: Config = { ...DEFAULTS, codex: { enabled: false } }
+    //    Starting sessions as well (on by default too).
+    const locked: Config = { ...DEFAULTS, codex: { enabled: false }, start: { enabled: false } }
     applyPortEnv(locked)
     cached = locked
     logProblem(problem)
@@ -278,6 +281,27 @@ export async function inspectConfig(): Promise<{ kind: 'ok'; value: Partial<Conf
   if (read.kind === 'missing') return { kind: 'missing' }
   if (read.kind === 'broken' || validateConfig(read.value)) return { kind: 'unusable' }
   return { kind: 'ok', value: read.value }
+}
+
+/**
+ * ★★ The `start` setting as config.json says **now** (2026-12-31): turning it off must not wait for a restart, and a restart
+ * drops the approvals being waited for.
+ * ⚠️⚠️ On by default, so everything unclear is off: a file that cannot be used, or that is gone.
+ */
+export async function startSetting(): Promise<StartConfig & { enabled: boolean }> {
+  const now = await inspectConfig()
+  if (problem || now.kind !== 'ok') return { enabled: false }
+  return { ...now.value.start, enabled: now.value.start?.enabled !== false }
+}
+
+/** ★ `nyan new-session on|off`. Everything else in the file stays as it is. `false`: the file cannot be used (not written) */
+export async function saveStartEnabled(enabled: boolean): Promise<boolean> {
+  const now = await inspectConfig()
+  if (now.kind !== 'ok') return false
+  if ((now.value.start?.enabled !== false) !== enabled) {
+    await writeJson(FILE, { ...now.value, start: { ...now.value.start, enabled } }, 0o600)
+  }
+  return (await startSetting()).enabled === enabled
 }
 
 function logProblem(p: ConfigProblem): void {
@@ -368,6 +392,13 @@ export async function rememberLogin(login: string): Promise<void> {
   const cfg = config()
   if (cfg.allowedLogins.includes(login)) return
   cfg.allowedLogins.push(login)
-  await writeJson(FILE, cfg, 0o600)
+  // ⚠️⚠️ Added to what the file says now: writing back the copy read at startup would turn `start` on again after
+  //    `nyan new-session off` (codex review). A file that broke since then is not written over (as at startup)
+  const now = await inspectConfig()
+  if (now.kind === 'unusable') {
+    console.error(t('[auth] 設定ファイルが読めなくなっているため、許可ログインを保存しませんでした', '[auth] The config file can no longer be read, so the allowed login was not saved'))
+    return
+  }
+  await writeJson(FILE, now.kind === 'ok' ? { ...now.value, allowedLogins: [...new Set([...(now.value.allowedLogins ?? []), ...cfg.allowedLogins])] } : cfg, 0o600)
   console.log(t(`[auth] 許可ログインに追加しました: ${login} (${statePath(FILE)})`, `[auth] Added to allowed logins: ${login} (${statePath(FILE)})`))
 }

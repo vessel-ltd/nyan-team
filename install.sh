@@ -480,6 +480,9 @@ fi
 printf '%s\n' "$(tr2 '   （アカウントは要りません）' '   (No account needed)')"
 printf '%s\n' "$(tr2 "   （nyan が使えないときは: cd ${HOME_DIR} && npm run pair）" "   (if nyan is not available: cd ${HOME_DIR} && npm run pair)")"
 printf '%s\n' "$(tr2 '★ 更新は: nyan update ／ 様子は: nyan status' '★ To update: nyan update / status: nyan status')"
+# ★ Starting sessions from the phone is on by default (2026-12-31): say so, with the way off. Nothing is printed where it cannot be used.
+#   ⚠️ Never stops the install (everything is in place by now)
+NYAN_REMOTE_STATE_DIR="$STATE_DIR" node "$HOME_DIR/scripts/new-session.mjs" --notice || true
 # ⚠️ mac uses zsh (`install-relay.mjs` also detects zsh and writes `.zshrc`), so
 #    saying `exec bash` would be **an instruction that cannot run** ⇒ print the shell in use.
 SH_NAME="$(basename "${SHELL:-sh}")"

@@ -2,7 +2,7 @@
   "name": "nyan-remote",
   "license": "MIT",
   "author": "Vessel Ltd.",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -31,6 +31,7 @@
     "dev:stop": "node scripts/dev-stop.mjs",
     "notify:check": "node scripts/notify-check.mjs",
     "keys": "node scripts/keys-status.mjs",
+    "new-session": "node scripts/new-session.mjs",
     "team": "node scripts/team.mjs",
     "site:deploy": "node scripts/site-stage.mjs && (cd relay && npx wrangler deploy -c ../site/wrangler.jsonc) && node scripts/site-verify.mjs",
     "site:verify": "node scripts/site-verify.mjs",

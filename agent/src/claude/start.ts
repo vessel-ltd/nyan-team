@@ -2,7 +2,9 @@
 //
 // ⚠️⚠️ What this changes: until now a stolen phone could only act on sessions someone had opened on the PC. With this on, it
 //    can work on the PC at any time. What balances it (⚠️ do not take any of these away):
-//   1. **Off unless `config.json` on this PC says `"start": { "enabled": true }`.** The phone cannot turn it on.
+//   1. **It can be turned off on the PC only** (`nyan new-session off` = `"start": { "enabled": false }` in `config.json`), and
+//      that holds at once. The phone cannot change it. On by default from 2026-12-31 (user decision): with a session left
+//      open a stolen phone can work on the PC anyway, and while it was off nobody noticed the feature.
 //   2. **Only folders the person already trusts in Claude Code on this PC**, picked from a list. The phone sends the
 //      entry's id and never a path (`startSession` looks it up in a list built again right then). Trust is not given here.
 //   3. **The permission mode is always `default`**: no way to start one that skips approvals.
@@ -17,7 +19,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import type { StartAccount, StartFolder } from '../../../shared/types.ts'
-import { config } from '../config.ts'
+import { startSetting } from '../config.ts'
 import { claudeEnv, configDirVar, hasOwnScope, JOB_ID, ownScope, realClaude, runClaude } from './background.ts'
 import type { ConfigDir } from './configDirs.ts'
 import { readIndexEntriesDetailed } from './sessionIndex.ts'
@@ -36,8 +38,13 @@ export type StartUnavailable = 'off' | 'platform' | 'no-claude'
  * ⚠️ `platform`: only where the session can be moved out of our service (systemd). On a Mac it is not known yet whether it
  *    outlives a restart of nyan-team, so it is not offered there.
  */
-export function startUnavailable(): StartUnavailable | undefined {
-  if (config().start?.enabled !== true) return 'off'
+export async function startUnavailable(): Promise<StartUnavailable | undefined> {
+  if (!(await startSetting()).enabled) return 'off'
+  return startUnsupported()
+}
+
+/** The same, whatever the setting says */
+export function startUnsupported(): Exclude<StartUnavailable, 'off'> | undefined {
   if (!hasOwnScope()) return 'platform'
   if (!realClaude()) return 'no-claude'
   return undefined
@@ -148,7 +155,7 @@ export function parseJobId(output: string): string | undefined {
   return id !== undefined && JOB_ID.test(id) ? id : undefined
 }
 
-export type StartFailure = 'no-folder' | 'not-trusted' | 'failed' | 'unsure'
+export type StartFailure = 'off' | 'no-folder' | 'not-trusted' | 'failed' | 'unsure'
 export type StartOutcome = { ok: true; jobId: string; sessionId?: string } | { ok: false; reason: StartFailure }
 
 /** The session the CLI started, once it is in the index */
@@ -171,8 +178,11 @@ export async function startSession(dir: ConfigDir, folder: string, text: string,
   const claude = realClaude()
   if (!picked) return { ok: false, reason: 'no-folder' }
   if (!claude) return { ok: false, reason: 'failed' }
+  // ⚠️ Again right before it runs: turned off while this request was waiting (codex review)
+  const { enabled, mcpConfig } = await startSetting()
+  if (!enabled) return { ok: false, reason: 'off' }
   const res = await run(
-    ownScope([loginShell(), '-lic', LAUNCH, 'nyan-team', picked.dir, configDir ?? '', claude, ...claudeArgs(text, config().start?.mcpConfig)]),
+    ownScope([loginShell(), '-lic', LAUNCH, 'nyan-team', picked.dir, configDir ?? '', claude, ...claudeArgs(text, mcpConfig)]),
     { env: claudeEnv(configDir), timeoutMs: START_TIMEOUT_MS },
   )
   const jobId = parseJobId(res.output)

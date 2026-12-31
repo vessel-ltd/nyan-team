@@ -47,7 +47,7 @@ const post = (body: unknown): Ctx => {
 const status = async (p: Promise<unknown>): Promise<number> => p.then(() => 200, (e: unknown) => (e instanceof HttpError ? e.status : 599))
 
 test('★★★ off: neither the list nor starting, and no marker for the button', async (t) => {
-  const w = await world(t, undefined)
+  const w = await world(t, { enabled: false })
   assert.equal(await status(startOptions()), 403)
   assert.equal(await status(startRoute(post({ tool: 'claude', account: '.claude-x', folder: w.folder, text: 'hi' }))), 403)
   assert.equal(existsSync(join(w.base, 'ran')), false)
@@ -63,7 +63,8 @@ test('★★★ starting is POST only', () => {
 
 test('★★★ on: refused before anything runs (a command, nothing, too long, another tool, a path, another profile)', async (t) => {
   const w = await world(t, { enabled: true })
-  if (startUnavailable()) return t.skip(`cannot start here: ${startUnavailable()}`)
+  const why = await startUnavailable()
+  if (why) return t.skip(`cannot start here: ${why}`)
   assert.ok((await health()).features?.includes('start-session'))
   const ok = { tool: 'claude', account: '.claude-x', folder: w.folder, text: 'hi' }
   for (const over of [{ text: '/exit' }, { text: ' !ls' }, { text: '  ' }, { text: 7 }, { text: 'x'.repeat(70_000) }, { text: 'a\0b' }, { tool: 'codex' }]) {
@@ -77,7 +78,8 @@ test('★★★ on: refused before anything runs (a command, nothing, too long, 
 
 test('★★★ the log says which device, never the text; two at once start one', async (t) => {
   const w = await world(t, { enabled: true })
-  if (startUnavailable()) return t.skip(`cannot start here: ${startUnavailable()}`)
+  const why = await startUnavailable()
+  if (why) return t.skip(`cannot start here: ${why}`)
   const lines: string[] = []
   t.mock.method(console, 'log', (s: string) => lines.push(s))
   const body = { tool: 'claude', account: '.claude-x', folder: w.folder, text: SECRET }

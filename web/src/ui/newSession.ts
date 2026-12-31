@@ -1,6 +1,6 @@
 // What the "New session" dialog decides (2026-12-30 / docs/ARCHITECTURE.md §9.14). `NewSession.tsx` only draws it.
 //
-// ⚠️ The button shows only for a PC whose agent carries `start-session` (off by default there / fail-closed).
+// ⚠️ The button shows only for a PC whose agent carries `start-session` (it can be turned off there / fail-closed).
 // ⚠️ The phone sends the folder's id, never a path. What may be started is decided on the PC (`agent/src/claude/start.ts`).
 
 import { commandLikeMessage, looksLikeCommand, sendLimitBytes, sendTooLong, type AgentFeature, type StartAccount } from '../../../shared/types.ts'

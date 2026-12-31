@@ -1,10 +1,10 @@
 // Starting a session from the phone (`start.ts`), with a `claude` of our own: no real one is started.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { loadConfig, validateStartConfig } from '../config.ts'
+import { config, inspectConfig, loadConfig, rememberLogin, saveStartEnabled, startSetting, validateStartConfig } from '../config.ts'
 import { configDirVar, hasOwnScope, ownScope, runClaude, systemdVersion } from './background.ts'
 import type { ConfigDir } from './configDirs.ts'
 import { claudeArgs, folderId, loginShell, parseJobId, startAccounts, startSession, startUnavailable, trustedFolders } from './start.ts'
@@ -40,14 +40,66 @@ async function world(t: TestContext, start: unknown = { enabled: true }): Promis
   return { base, dir, good }
 }
 
-test('★★★ off unless config.json turns it on', async (t) => {
-  await world(t, null)
-  assert.equal(startUnavailable(), 'off')
+test('★★★ on unless config.json turns it off (2026-12-31 / user decision)', async (t) => {
+  for (const start of [null, {}, { mcpConfig: '/m.json' }, { enabled: true }]) {
+    await world(t, start)
+    assert.notEqual(await startUnavailable(), 'off', JSON.stringify(start))
+  }
+  await world(t, { enabled: false })
+  assert.equal(await startUnavailable(), 'off')
 })
 
-test('★★ `enabled` must be the literal true', async (t) => {
-  await world(t, {})
-  assert.equal(startUnavailable(), 'off')
+test('★★★ turning it off holds at once, in the file and in the running agent; the rest of the file stays', async (t) => {
+  const { base } = await world(t, { enabled: true, mcpConfig: '/m.json' })
+  const file = join(base, 'state', 'config.json')
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), later: { x: 1 } }))
+  assert.equal(await saveStartEnabled(false), true)
+  assert.equal(await startUnavailable(), 'off')
+  const now = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual([now.start, now.later, now.hookToken], [{ enabled: false, mcpConfig: '/m.json' }, { x: 1 }, 'x'])
+  // ⚠️⚠️ The agent saves the config it read at startup when a login is remembered: that must not turn it on again
+  assert.equal(config().start?.enabled, true)
+  await rememberLogin('me@example.com')
+  assert.equal(await startUnavailable(), 'off')
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).allowedLogins, ['me@example.com'])
+  assert.equal(await saveStartEnabled(true), true)
+  assert.deepEqual(await startSetting(), { enabled: true, mcpConfig: '/m.json' })
+})
+
+test('★★★ turned off while the request was waiting: nothing is run', async (t) => {
+  const { dir, good } = await world(t)
+  await saveStartEnabled(false)
+  let ran = 0
+  assert.deepEqual(await startSession(dir, folderId(good), 'hi', async () => ((ran += 1), { ok: true, code: 0, timedOut: false, output: '' })), { ok: false, reason: 'off' })
+  assert.equal(ran, 0)
+})
+
+test('★★★ a config.json that broke (or is gone) while running: off, and not written over', async (t) => {
+  const { base } = await world(t, { enabled: false })
+  const file = join(base, 'state', 'config.json')
+  for (const bad of ['{ broken', JSON.stringify({ allowedLogins: [], hookToken: 'x', start: { enabled: 'false' } })]) {
+    await writeFile(file, bad)
+    assert.equal(await startUnavailable(), 'off')
+    assert.equal(await saveStartEnabled(true), false)
+    await rememberLogin(`${bad.length}@example.com`)
+    assert.equal(await readFile(file, 'utf8'), bad)
+  }
+  await rm(file)
+  assert.equal(await startUnavailable(), 'off')
+  assert.equal((await inspectConfig()).kind, 'missing')
+})
+
+test('★★ broken from the start: starting sessions is off as well', async (t) => {
+  const { base } = await world(t, null)
+  await writeFile(join(base, 'state', 'config.json'), '{ broken')
+  assert.equal((await loadConfig()).start?.enabled, false)
+  assert.equal(await startUnavailable(), 'off')
+  // ⚠️ Repaired under a running agent: it still refuses every request, so this stays off with it
+  await writeFile(join(base, 'state', 'config.json'), JSON.stringify({ allowedLogins: [], hookToken: 'x' }))
+  assert.equal(await startUnavailable(), 'off')
+})
+
+test('★★ the values `start` may hold', () => {
   assert.ok(validateStartConfig({ enabled: 'true' }))
   assert.ok(validateStartConfig({ enabled: true, mcpConfig: 'relative.json' }))
   assert.equal(validateStartConfig({ enabled: true, mcpConfig: '/a/b.json' }), null)
