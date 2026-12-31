@@ -19,7 +19,7 @@ import { privateDirProblem, privateDirReal } from '../agent/src/privateDir.ts'
 const AGY_TEAM_DIR = 'agy-team'
 import { request } from 'node:http'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { t } from '../shared/i18n.ts'
@@ -63,8 +63,11 @@ export function fence(label, body) {
  *   (`…/claude/versions/2.1.358`), so the kernel calls it `2.1.358`: the walk passed it, stopped at Claude Code's
  *   supervisor above it, and every `nyan team` command of such a lead was refused as "another process of the same
  *   session" (measured 2026-12-31). ⚠️ The path decides, never the version-like name alone.
+ *   On a mac `ps` shows the title such a session gives itself, `claude bg-spare`, and no path (measured 2026-12-31).
+ *   ⚠️ Its parent, `claude bg-pty-host`, only holds the terminal: it is not the session.
  */
 function nameOf(comm, exe) {
+  if (/^claude bg-(?!pty-host\b)/.test(comm)) return 'claude'
   return /\/claude\/versions\/[^/]+$/.test(String(exe ?? '').replace(/ \(deleted\)$/, '')) ? 'claude' : comm
 }
 
@@ -312,7 +315,8 @@ export function formatCandidates(list, pick, nowMs = Date.now()) {
       literal(c.project, 24),
       c.tool === 'agy' ? 'agy' : `${toolName(c.tool)} · ${literal(c.account, 20)}`,
       literal(c.model ? `${c.model}${c.effort ? `/${c.effort}` : ''}` : '', 24),
-      stateLabel(c.status),
+      // ★ Beside the state, not in the title: a long title is cut (codex review)
+      c.unsent ? t(`${stateLabel(c.status)}（未送信）`, `${stateLabel(c.status)} (empty)`) : stateLabel(c.status),
     ])
     const table = [head, head.map(() => '---'), ...body].map((r) => `| ${r.join(' | ')} |`).join('\n')
     lines.push(fence(t('候補の表（データ。そのまま利用者に見せる）', 'candidate table (data: show it to the user as is)'), table))
@@ -515,6 +519,18 @@ const SANDBOX_HINT = (cmd, tool = 'codex') =>
  *   ⚠️ Judged on the file actually opened (codex review ② r2 #3: a check by path, then a read by path, could be swapped
  *   in between): opened without following a link and without blocking on a FIFO, then `fstat` and a bounded read.
  */
+/**
+ * A relative path is one in the folder the command was typed in: `nyan` runs us in the install folder and names that
+ * folder in `NYAN_CALLER_DIR` (absent when we are run directly, as Codex and agy do: then it is our own folder).
+ * ⚠️ Empty = that folder is gone. Never fall back to another one: a file of the same name there would be sent.
+ */
+function fromCallerDir(path, dir = process.env.NYAN_CALLER_DIR) {
+  if (dir === undefined || isAbsolute(path)) return path
+  if (dir === '') throw new Error(t('いまいるフォルダがもうありません（絶対パスで指定してください）', 'the current folder no longer exists (give a full path)'))
+  // (not `join`: it folds `missing/..` away, and a path that does not exist would open another file)
+  return `${dir}/${path}`
+}
+
 export function readPlainFile(path) {
   const notPlain = () => new Error(t('普通のファイルではありません（リンクも不可）', 'not a plain file (links are not followed)'))
   let fd
@@ -764,7 +780,7 @@ async function run(cmd, rest, sock, caller, given, out, err) {
           // ⚠️ Run outside Codex's sandbox: a plain file only (no link, no device), and no larger than one send can be
           //    (codex review ② r1 #3 — never a way to stream any path into a member's conversation)
           try {
-            text = readPlainFile(opts.file)
+            text = readPlainFile(fromCallerDir(opts.file))
           } catch (e) {
             err(t(`✗ ファイルを読めません: ${e?.message ?? e}`, `✗ Cannot read the file: ${e?.message ?? e}`))
             return 1

@@ -2406,6 +2406,12 @@ input.urlinput {
   white-space: nowrap;
 }
 
+/* The mark at the end must stay in view (a long folder name pushed it out of the line) */
+.peerpicktitle.unsent {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .peerpickmeta {
   color: var(--dim);
   font-size: 0.8rem;

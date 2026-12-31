@@ -94,6 +94,25 @@ test('★ a leftover non-socket file at the socket path is never removed (the so
   assert.ok(statSync(teamSocketPath(d)).isDirectory())
 })
 
+test('★★ refusing a Codex card says that no report follows (its turn stops there); allowing one does not', async () => {
+  const { sock, server } = await open()
+  try {
+    const members = [{ sessionId: 'mem-1', tool: 'codex' as const, account: '.codex' }]
+    assert.ok(createTeam(LEADER(), members, '3h', Date.now() - 1000).ok)
+    const no = pending()
+    const r = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cardRef(no.info), behavior: 'deny' })
+    assert.equal(r.json.ok, true)
+    assert.match(String(r.json.note), /知らせは来ません.*m1.*nyan team status.*nyan team send|no report.*m1.*nyan team status.*nyan team send/s)
+    assert.equal((await no.decided)?.behavior, 'deny')
+    const yes = pending()
+    const r2 = await call(sock, 'POST', '/team/approve', { leader: 'lead-x', pid: ME, ref: cardRef(yes.info), behavior: 'allow' })
+    assert.deepEqual(r2.json, { ok: true })
+  } finally {
+    server.close()
+    resetTeamsForTest()
+  }
+})
+
 test('★★★ the leader answers a delegated member approval through the same answer path as the phone', async () => {
   const { sock, server } = await open()
   try {

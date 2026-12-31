@@ -1,8 +1,8 @@
 // ★★ The `nyan` / `nyan-remote` commands (2026-09-24).
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { cliShim, commandElsewhere, installCli, isOurs, removeCli } from './lib/cli.mjs'
@@ -115,6 +115,36 @@ test('★★ running a placed command runs nyan.mjs in the install location (eve
   assert.ok(out.includes(ROOT), '⚠️ does not mention the install location')
 })
 
+test('★★ `nyan team send --file` finds a relative path in the folder it was typed in, and nowhere else', () => {
+  // (the home folder, not the temporary one: the state directory's parents are checked)
+  const d = mkdtempSync(join(homedir(), '.nyan-team-cwd-'))
+  try {
+    mkdirSync(join(d, 'here'))
+    mkdirSync(join(d, 'state'), { mode: 0o700 })
+    // Larger than one send can be: refused after it was found and before anything is sent
+    const name = `task-${process.pid}.txt`
+    writeFileSync(join(d, 'here', name), 'x'.repeat(2_000_000))
+    // `send` is refused outside a session, wherever these tests run: a shell that goes by the name `claude` stands above it
+    symlinkSync('/bin/bash', join(d, 'claude'))
+    const send = (file, before = '') => {
+      const r = spawnSync(join(d, 'claude'), ['-c', `${before}"$@"; exit $?`, 'sh', process.execPath, join(ROOT, 'scripts', 'nyan.mjs'), 'team', 'send', 'm1', '--file', file], {
+        cwd: join(d, 'here'),
+        encoding: 'utf8',
+        env: { ...process.env, NYAN_LANG: 'en', NYAN_REMOTE_STATE_DIR: join(d, 'state'), CLAUDE_CODE_SESSION_ID: 'sess-1' },
+      })
+      return r.stdout + r.stderr
+    }
+    assert.match(send(name), /too large/)
+    assert.match(send(join(d, 'here', name)), /too large/)
+    assert.match(send('missing.txt'), /ENOENT/)
+    assert.match(send(`missing/../${name}`), /ENOENT/)
+    // ⚠️ README.md exists in the install folder: never sent from a folder that is gone
+    assert.match(send('README.md', 'mkdir ../gone && cd ../gone && rmdir ../gone && '), /no longer exists/)
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+})
+
 test('★★★ even with spaces or quotes in the install location, the placed command points there (sh quoting)', () => {
   const root = mkdtempSync(join(tmpdir(), "nyan root 'q' "))
   mkdirSync(join(root, 'scripts'))
@@ -182,7 +212,7 @@ test('★★★ help is only right after the command (does not swallow a device 
 })
 
 test('★★ never overwrites a dangling symlink in the bin directory (codex round 20, medium #4)', async () => {
-  const { symlinkSync, lstatSync, readlinkSync } = await import('node:fs')
+  const { lstatSync, readlinkSync } = await import('node:fs')
   const d = mkdtempSync(join(tmpdir(), 'nyan-link-'))
   const bin = join(d, 'bin')
   mkdirSync(bin)
@@ -194,7 +224,7 @@ test('★★ never overwrites a dangling symlink in the bin directory (codex rou
 })
 
 test('★★ if the bin directory is a symlink, removal deletes nothing (never removes another install behind the link / codex round 20, medium #5)', async () => {
-  const { symlinkSync, existsSync } = await import('node:fs')
+  const { existsSync } = await import('node:fs')
   const d = mkdtempSync(join(tmpdir(), 'nyan-rm-'))
   const real = join(d, 'real-bin')
   mkdirSync(real)
@@ -220,7 +250,7 @@ test('★★★ an empty PATH entry is checked for clashes as "the current direc
 })
 
 test('★★★ even if a link in the bin directory points at "a nyan-remote-shaped file", the link is not replaced (only regular files are touched)', async () => {
-  const { symlinkSync, lstatSync } = await import('node:fs')
+  const { lstatSync } = await import('node:fs')
   const d = mkdtempSync(join(tmpdir(), 'nyan-link2-'))
   const bin = join(d, 'bin')
   mkdirSync(bin)
@@ -320,7 +350,7 @@ test('★ the install is the only lockfile-conditional step (the parent runs it 
 })
 
 test('★ typingStatusLines: reads the rc only — ✅ when nothing follows the block, ⚠️ with file:line when a PATH line does', async (t) => {
-  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { applyBlock, buildBlock } = await import('./install-relay.mjs')
@@ -342,7 +372,7 @@ test('★ typingStatusLines: reads the rc only — ✅ when nothing follows the 
 })
 
 test('★ typingStatusLines: unsure (⬜) when a return after the nyan block may skip the tail (codex round 12)', async (t) => {
-  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { applyBlock, buildBlock } = await import('./install-relay.mjs')
@@ -396,7 +426,6 @@ test('★★ update: the state directory comes from the service unit, not the sh
   assert.deepEqual(await sd({}), { dir: join(home, '.nyan-remote') }, 'a drop-in about something else, and a backup systemd ignores, are fine')
   writeFileSync(join(dir, 'nyan-remote.service.d', 'x.conf'), '[Service]\nEnvironmentFile=-/etc/nyan.env\n')
   assert.ok((await sd({})).problem, 'an EnvironmentFile in a drop-in')
-  const { rmSync } = await import('node:fs')
   rmSync(join(dir, 'nyan-remote.service.d'), { recursive: true })
   writeFileSync(join(dir, 'nyan-remote.service'), unit('EnvironmentFile=/etc/nyan.env\n'))
   assert.ok((await sd({})).problem, 'an EnvironmentFile in the unit')

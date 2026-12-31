@@ -423,6 +423,15 @@ export function pendingDecision(code, force) {
   return force ? 'go' : 'stop-unknown'
 }
 
+/** The folder `nyan` was run in (empty when it no longer exists) */
+function callerDir() {
+  try {
+    return process.cwd()
+  } catch {
+    return ''
+  }
+}
+
 function run(argv, opts = {}) {
   const r = spawnSync(argv[0], argv.slice(1), {
     stdio: 'inherit',
@@ -922,7 +931,9 @@ export function main(argv, env = process.env) {
   if (cmd === 'status') return status()
   if (cmd === 'logs') return logs(rest)
   const script = PASSTHROUGH[cmd]
-  if (script) return run([process.execPath, join(ROOT, script), ...rest])
+  // ★ `nyan team send --file task.txt` names a file in the caller's folder, and the script runs in the install folder:
+  //   the caller's folder is handed over by name (before 2026-12-31 the file was looked up in the install folder)
+  if (script) return run([process.execPath, join(ROOT, script), ...rest], cmd === 'team' ? { env: { NYAN_CALLER_DIR: callerDir() } } : {})
   if (ACCOUNT_COMMANDS.includes(cmd)) return run([process.execPath, join(ROOT, 'scripts', 'account.mjs'), cmd, ...rest])
   console.error(t(`知らないコマンドです: ${cmd}\n`, `Unknown command: ${cmd}\n`))
   process.stdout.write(helpText())

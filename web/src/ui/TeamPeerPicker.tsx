@@ -1,6 +1,7 @@
 // ★★ Pick sessions on another PC to add to a team (2026-11-30 / docs/TEAM.md §12 / beta). The decisions live in
 //   `ui/teamPeer.ts` (who may host, the invite → add flow); this only shows them and collects the ticks.
 import { useState } from 'preact/hooks'
+import { rowTitle } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
 import { addPeersExplain, approvalsChoices, type PeerHost } from './teamPeer.ts'
 
@@ -76,7 +77,7 @@ export function TeamPeerPicker({
             <li key={s.sessionId}>
               <label>
                 <input type="checkbox" checked={picked.includes(s.sessionId)} onChange={() => toggle(s.sessionId)} />
-                <span class="peerpicktitle">{s.title || s.sessionId.slice(0, 8)}</span>
+                <span class={s.unsent ? 'peerpicktitle unsent' : 'peerpicktitle'}>{rowTitle(s) || s.sessionId.slice(0, 8)}</span>
                 <span class="peerpickmeta">
                   {s.tool === 'codex' ? 'Codex' : s.tool === 'agy' ? 'agy' : 'Claude'} · {s.account} · {s.project}
                 </span>

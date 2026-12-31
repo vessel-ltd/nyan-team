@@ -336,3 +336,45 @@ test('★ a PC without Codex logs its first state too (nyan status reads "no Cod
   await until(() => logs.length > 0, 'a log line')
   assert.deepEqual(logs, ['[codex] start: homes=1 name=nyan-team', '[codex] /home/user/.codex: no-daemon'])
 })
+
+test('★ a Codex thread nothing was sent to is marked `unsent`: no name, nothing ran, no file yet (measured 2026-12-31)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nr-unsent-'))
+  writeFileSync(join(dir, 'there.jsonl'), '')
+  writeFileSync(join(dir, 'plain'), '')
+  const thread = (id: string, over: Record<string, unknown>): Record<string, unknown> => ({
+    id, parentThreadId: null, preview: '', ephemeral: false, updatedAt: 1000, status: { type: 'idle' },
+    cwd: '/home/user/proj', cliVersion: '0.180.0', source: 'vscode', threadSource: 'user', gitInfo: null, name: null,
+    path: join(dir, 'missing.jsonl'), ...over,
+  })
+  const d = answeringDeps({
+    threads: [
+      thread('opened', {}),
+      thread('named', { name: 'codex-random' }),
+      thread('said', { preview: 'hello' }),
+      thread('shell-only', { path: join(dir, 'there.jsonl') }),
+      thread('working', { status: { type: 'active', activeFlags: [] } }),
+      thread('no-path', { path: null }),
+      thread('unreadable', { path: join(dir, 'plain', 'x.jsonl') }), // ENOTDIR: not known to be absent
+      thread('ran', {}),
+    ],
+  })
+  startCodex(undefined, { machine: 'pc-a', version: '1', deps: d.deps, home: '/home/user', notify: async () => 1 })
+  try {
+    for (let i = 0; i < 2000 && (await codexRows()).length < 8; i++) await new Promise((r) => setImmediate(r))
+    // a turn was seen running: something was sent, whatever the file says
+    d.emit('thread/status/changed', { threadId: 'ran', status: { type: 'active', activeFlags: [] } })
+    d.emit('thread/status/changed', { threadId: 'ran', status: { type: 'idle' } })
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r))
+    const rows = await codexRows()
+    const short = (r: { sessionId: string }): string => r.sessionId.split('-').slice(2).join('-')
+    assert.equal(rows.length, 8)
+    assert.equal(rows.find((r) => short(r) === 'ran')?.status, 'done')
+    assert.deepEqual(rows.filter((r) => r.unsent).map(short), ['opened'])
+    // its file appears (a `!` command that no status change told us of): the mark goes
+    writeFileSync(join(dir, 'missing.jsonl'), '')
+    assert.deepEqual((await codexRows()).filter((r) => r.unsent).map(short), [])
+  } finally {
+    stopCodex()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

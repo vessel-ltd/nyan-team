@@ -464,6 +464,8 @@ interface Candidate {
   title: string
   project: string
   status: string
+  /** ★ A Codex thread nothing was sent to yet (`SessionSummary.unsent`): the CLI says it beside the state */
+  unsent?: true
   model?: string
   effort?: string
   contextTokens?: number
@@ -608,6 +610,7 @@ export async function teamCandidates(ctx: Ctx): Promise<{ candidates: Candidate[
       title: revealed(row.title),
       project: revealed(row.project),
       status: row.status,
+      ...(row.unsent ? { unsent: true as const } : {}),
       ...(row.model ? { model: row.model } : {}),
       ...(row.effort ? { effort: row.effort } : {}),
       ...(row.contextTokens !== undefined ? { contextTokens: row.contextTokens } : {}),
@@ -1728,6 +1731,11 @@ export async function approveOn(team: Team, body: ApproveBody, actor: string, on
     //    answer. A slow check here sat between the card check and the key (codex review rounds 16-17)
     teamById(team.id) === team && team.members.includes(member) && leaderSessionNow(team) && approvalsActive(team),
   )
+  // ★ A refused Codex command stops its turn (`codex/approvals.ts` rule 3) and a stopped Codex turn sends no report: the
+  //   lead is told here, or it waits for a report that never comes (seen in the end-to-end test, 2026-12-31)
+  if (r.ok && card.info.tool === 'codex' && body.behavior === 'deny') {
+    return { ...r, note: t(`断られた Codex のターンはふつうここで止まり、終わりの知らせは来ません。${member.name} の様子は nyan team status で確かめ、続きは nyan team send で伝えてください`, `A refused Codex turn usually stops here and sends no report: check ${member.name} with nyan team status, and tell it what to do next with nyan team send.`) }
+  }
   if (!r.ok || !delivery) return r
   const d = await settledWithin(delivery, AGY_DELIVERY_WAIT_MS)
   if (d === 'slow') return { ...r, note: t('agy にキーを打っている途中です。nyan team pending で確かめてください', 'Still typing the key into agy; check with nyan team pending.') }

@@ -65,6 +65,11 @@ export interface SessionSummary {
   /** customTitle > aiTitle > first user message > fallback */
   title: string
   titleSource: TitleSource
+  /**
+   * ★ A Codex thread nothing was ever sent to (2026-12-31). Codex makes one each time it opens, and the one left behind by
+   *   `/new` stays listed for about a minute: two rows named after the folder. Shown through `rowTitle`.
+   */
+  unsent?: true
   status: SessionStatus
   /**
    * ★ Reason for "needs you" (`waitingFor` that the CLI writes into the session record. 2026-08-18).
@@ -149,6 +154,11 @@ export interface SessionSummary {
     /** ★ A lead with members on other PCs: those PCs' names */
     remoteOn?: string[]
   }
+}
+
+/** ★ A session's title where one is picked from several: says when nothing was sent to it yet (`unsent`) */
+export function rowTitle(s: Pick<SessionSummary, 'title' | 'unsent'>): string {
+  return s.unsent ? t(`${s.title}（未送信）`, `${s.title} (empty)`) : s.title
 }
 
 /**

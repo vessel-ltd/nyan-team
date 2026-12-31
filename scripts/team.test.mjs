@@ -57,6 +57,20 @@ test('★★ a session started with `claude --bg` is a claude too: the kernel na
   assert.equal(callerOf({ CLAUDE_CODE_SESSION_ID: 's' }, 10, up).pid, 9)
 })
 
+test('★★ the same on a mac, where `ps` shows the title the session gave itself (measured 2026-12-31)', () => {
+  const ps = {
+    40: '  30 /bin/zsh\n',
+    30: '  20 claude bg-spare\n',
+    20: '  10 claude bg-pty-host\n',
+    10: '  1 /Users/user/.local/bin/claude\n',
+  }
+  const up = (pid) => parentOf(pid, { readFile: () => { throw new Error('no /proc') }, run: (_cmd, args) => ps[args.at(-1)] })
+  assert.deepEqual(up(30), { ppid: 20, comm: 'claude' })
+  assert.deepEqual(up(20), { ppid: 10, comm: 'claude bg-pty-host' }, 'the terminal holder is not the session')
+  // the session itself, not the supervisor two steps above it
+  assert.deepEqual(callerOf({ CLAUDE_CODE_SESSION_ID: 's' }, 40, up), { tool: 'claude', sessionId: 's', pid: 30 })
+})
+
 test('★ arguments: positionals, --flag value, --flag=value, repeatable --choice', () => {
   const a = parseArgs(['m1', 'k', 'allow', '--choice', 'A', '--choice=2:B', '--reason', 'why', '--json'])
   assert.deepEqual({ pos: a.pos, opts: { ...a.opts } }, {
@@ -336,6 +350,10 @@ test('★★ candidates: one numbered table in the agent’s order, the same col
   // ⚠️ session text is a literal code span (a Markdown link in a title must not become a link when the lead copies it)
   const linky = formatCandidates([{ ...list[0], title: '[click](https://example.com) `x`' }], { id: 'ab12cd', refs: ['aaaa1111'] })
   assert.match(linky, /\| `\[click\]\(https:\/\/example\.com\) ʼxʼ` \|/)
+  // a Codex thread nothing was sent to: said in the state column, whatever the length of its title
+  const empty = formatCandidates([{ ...list[1], title: 'x'.repeat(90), status: 'idle', unsent: true }], { id: 'ab12cd', refs: ['cx-bbbb2222'] })
+  assert.match(empty, /\| [^|]+(\(empty\)|（未送信）) \|$/m)
+  assert.doesNotMatch(c, /\(empty\)|未送信/)
   // a `|` in a title cannot add a column
   assert.equal(rows[1].split('|').length, 9)
   // a session in a team is not a row, only counted

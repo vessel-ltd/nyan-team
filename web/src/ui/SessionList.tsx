@@ -1,4 +1,4 @@
-import type { SessionSummary } from '../../../shared/types.ts'
+import { rowTitle, type SessionSummary } from '../../../shared/types.ts'
 import { isCurrentRow, type CurrentRow } from './layout.ts'
 import { teamChip } from './team.ts'
 import { ctxText, formatTokens, modelText } from './tokens.ts'
@@ -40,7 +40,7 @@ export function SessionList({
                 aria-label={view?.label ?? t('終了', 'Ended')}
               />
               <span class="body">
-                <span class="title">{s.title}</span>
+                <span class="title">{rowTitle(s)}</span>
                 <span class="sub">
                   {view ? <span class={`state ${view.cls}`}>{view.label}</span> : null}
                   {/* ★★ Auto-approve mode (2026-09-07). ⚠️ **Shown in the list too** (so you can tell at a glance, without opening,

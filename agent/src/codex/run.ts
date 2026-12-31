@@ -8,7 +8,7 @@
 
 import { recordLimitStop } from '../usageHistory.ts'
 import { codexMemberLimited } from '../teamHooks.ts'
-import { realpath, stat } from 'node:fs/promises'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import type { CodexLineHealth, LogPage, NotifyFields, SessionSummary, ToolUsage } from '../../../shared/types.ts'
@@ -19,7 +19,7 @@ import { askCodexQuestion, offerCodexCard, offerCodexFileChange } from './cards.
 import { codexSessionPrefix, startCodexDaemonLine, type CodexDaemonLine, type CodexSendResult, type CodexInterruptResult, type CodexHome, type DaemonDeps, type DaemonHooks, type SocketLook } from './daemon.ts'
 import { CodexLogs, type CodexLogSource } from './log.ts'
 import { itemEntries } from './history.ts'
-import { ContextCache } from './context.ts'
+import { ContextCache, isRolloutPath } from './context.ts'
 import { CodexNotifier } from './notify.ts'
 import { connectWsUds } from './wsUds.ts'
 import { t } from '../../../shared/i18n.ts'
@@ -276,10 +276,30 @@ export function codexRowsNow(): SessionSummary[] {
   return lines.flatMap((l) => l.rows())
 }
 
+/** Whether there is no file at this path (⚠️ only when the system says so: any other failure is not "absent") */
+async function isAbsent(path: string): Promise<boolean> {
+  try {
+    await lstat(path)
+    return false
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+}
+
 export async function codexRows(): Promise<SessionSummary[]> {
   const live = lines.flatMap((l) => l.rows())
   const paths = new Map(lines.flatMap((l) => [...l.rolloutPaths()]))
   const tokens = await contexts.lookup([...paths.values()])
+  // ★ Nothing was ever sent to it: no name, nothing ran, and Codex has not written its file yet (measured on 0.180.0:
+  //   the file appears with the first message, a `!` command or a rename). ⚠️ An empty preview alone does not say so
+  //   (a thread with only a `!` command has none), and a file we could not look at is not "no file".
+  const unsent = new Set<string>()
+  await Promise.all(
+    live.map(async (r) => {
+      const path = paths.get(r.sessionId)
+      if (r.titleSource === 'fallback' && r.status === 'idle' && path !== undefined && isRolloutPath(path) && (await isAbsent(path))) unsent.add(r.sessionId)
+    }),
+  )
   const withContext = live.map((r) => {
     const path = paths.get(r.sessionId)
     const n = path === undefined ? undefined : tokens.get(path)
@@ -287,6 +307,7 @@ export async function codexRows(): Promise<SessionSummary[]> {
     const set = path === undefined ? undefined : contexts.settingsOf(path)
     return {
       ...r,
+      ...(unsent.has(r.sessionId) ? { unsent: true as const } : {}),
       ...(n === undefined ? {} : { contextTokens: n }),
       ...(set?.model ? { model: set.model } : {}),
       ...(set?.effort ? { effort: set.effort } : {}),
