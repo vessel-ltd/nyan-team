@@ -6,6 +6,7 @@ import {
   EMPTY_LIST,
   applyPage,
   combineRows,
+  historyDue,
   markOfflineList,
   pickOwner,
   pickRow,
@@ -239,4 +240,28 @@ test('★★ with no live endpoint, search history (the previous high #1 must no
   assert.equal(pickOwner([A, B], 'gone'), B, 'did not find the endpoint holding the history')
   assert.equal(pickRow([A, B], 'gone')?.sessionId, 'gone')
   assert.equal(pickOwner([A, B], 'nowhere'), undefined)
+})
+
+test('★★ an ended session: the answer that says the history changed makes the history due at once (not at the next poll)', () => {
+  const pc = (id: string, s: ListState, error?: string) => ({ ...s, endpoint: { id }, ...(error ? { error } : {}) })
+  const before: ListState = { sessions: [LIVE], history: [H1], historyCount: 1, rev: 'r1', loadedRev: 'r1', everFetched: true }
+  const open = { open: false, missingOpenSession: true, ownerId: 'a' }
+  // The one signal of an ended Codex session: a live-only answer, the row gone and the revision moved
+  const after = applyPage({ machine: 'M', sessions: [], history: { count: 2, rev: 'r2' } }, { requestedHistory: false, prev: before })
+  assert.deepEqual(historyDue([pc('a', after)], open), [{ id: 'a', rev: 'r2' }])
+  // The fetch it starts ends it (no loop), also when the row is not in it
+  const ended = row(LIVE.sessionId, false)
+  const fetched = applyPage({ machine: 'M', sessions: [ended, H1], history: { count: 2, rev: 'r2' } }, { requestedHistory: true, prev: after })
+  assert.equal(pickRow([fetched], LIVE.sessionId)?.title, LIVE.title)
+  assert.deepEqual(historyDue([pc('a', fetched)], { ...open, missingOpenSession: false }), [])
+  assert.deepEqual(historyDue([pc('a', fetched)], open), [])
+  // Another PC's history is not fetched for it, unless nobody knows whose it is
+  const other: ListState = { ...EMPTY_LIST, historyCount: 9, rev: 'x' }
+  assert.deepEqual(historyDue([pc('b', other)], open), [])
+  assert.deepEqual(historyDue([pc('b', other)], { open: false, missingOpenSession: true }), [{ id: 'b', rev: 'x' }])
+  // The history box is open: due at once too. Closed and nothing missing: never
+  assert.deepEqual(historyDue([pc('a', after)], { open: true, missingOpenSession: false }), [{ id: 'a', rev: 'r2' }])
+  assert.deepEqual(historyDue([pc('a', after)], { open: false, missingOpenSession: false }), [])
+  // No answer yet, or a failing PC: left to the normal schedule
+  assert.deepEqual(historyDue([pc('a', EMPTY_LIST), pc('b', after, 'down')], { open: true, missingOpenSession: true }), [])
 })

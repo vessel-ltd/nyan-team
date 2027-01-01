@@ -1527,6 +1527,16 @@ test('★★ Thread: messages are drawn inside an error boundary that falls back
 
 test('★★ a thread that has just left every list stays with its own PC (with several PCs it fell to the first one, and the note on how to go on was gone / 2027-01-01)', () => {
   const src = readFileSync(join(SRC, 'main.tsx'), 'utf8')
-  assert.match(src, /if \(owner\) lastOwner\.current = \{ sessionId: openSessionId, endpointId: owner\.endpoint\.id \}/)
+  assert.match(src, /if \(owner\) lastOwner\.current = \{ sessionId: openSessionId, endpointId: owner\.endpoint\.id, title: real\?\.title \}/)
   assert.match(src, /\?\? \(lastOwner\.current\?\.sessionId === openSessionId \? lastOwner\.current\.endpointId : undefined\)\),\n\s*\) \?\? transports\[0\]!/)
+})
+
+test('★★ an ended session keeps its name on screen and its history row is fetched at once (an ended Codex one showed the start of its id for over a minute / 2027-01-01)', () => {
+  const src = readFileSync(join(SRC, 'main.tsx'), 'utf8')
+  assert.match(src, /lastTitle=\{lastOwner\.current\?\.sessionId === openSessionId \? lastOwner\.current\.title : undefined\}/)
+  assert.match(readFileSync(join(SRC, 'ui/Thread.tsx'), 'utf8'), /title=\{session\?\.title \?\? lastTitle \?\? sessionId\.slice\(0, 8\)\}/)
+  // The decision is `historyDue` (`ui/history.test.ts`); here only that it is wired to the fetch, and not twice for one
+  assert.match(src, /useEffect\(\(\) => \{\n\s*const ids = due\.map\(\(d\) => d\.id\)\.filter\(\(id\) => !historyOnWay\.current\.has\(id\)\)\n\s*if \(ids\.length > 0\) void refreshRef\.current\?\.\(new Set\(ids\)\)\n\s*\}, \[dueKey\]\)/)
+  // ⚠️ After the effects that fetch on opening the history or a thread, or both would fetch
+  assert.ok(src.indexOf('}, [dueKey])') > src.indexOf('}, [routeKey])') && src.indexOf('}, [dueKey])') > src.indexOf('}, [showAll])'))
 })

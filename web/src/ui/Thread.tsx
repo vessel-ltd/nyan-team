@@ -77,6 +77,7 @@ export function Thread({
   transport,
   sessionId,
   session,
+  lastTitle,
   canSend = false,
   permissions,
   signIns,
@@ -100,6 +101,8 @@ export function Thread({
   transport: Transport
   sessionId: string
   session?: SessionSummary
+  /** ★ Its name when it was last listed: one that just ended is in no list for a moment (the id showed as its name) */
+  lastTitle?: string
   /**
    * ★ Whether sending is allowed (whether the destination agent is settled).
    * ⚠️ Not decided by the presence of `session`. **Even synthetic rows (provisional rows built from marks) have `session`**
@@ -1192,7 +1195,7 @@ export function Thread({
              about a normal-flow header. A sticky one does not disappear (see ThreadBar.tsx) */}
       <ThreadBar
         sessionId={sessionId}
-        title={session?.title ?? sessionId.slice(0, 8)}
+        title={session?.title ?? lastTitle ?? sessionId.slice(0, 8)}
         session={session}
         alert={barAlert}
         onJump={onJump}

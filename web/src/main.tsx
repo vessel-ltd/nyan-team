@@ -38,6 +38,7 @@ import {
   EMPTY_LIST,
   applyPage,
   combineRows,
+  historyDue,
   markOfflineList,
   pickOwner,
   pickRow,
@@ -336,6 +337,8 @@ function App() {
    *    sessions of a dropped machine go back to "responding".
    */
   const gen = useRef<Record<string, number>>({})
+  /** ★ Endpoints whose newest fetch under way brings the history (so `historyDue` does not ask for the same one twice) */
+  const historyOnWay = useRef(new Set<string>())
 
   /**
    * ★★ `refresh` runs with **the closure captured when it was put into the interval**, so
@@ -439,6 +442,9 @@ function App() {
             missingOpenSession: openMissing.current,
             state: cur,
           })
+          // ⚠️ Before the first `await` (an effect of the same render reads it)
+          if (wantHistory) historyOnWay.current.add(id)
+          else historyOnWay.current.delete(id)
           const [health, page, perms] = await Promise.all([
             t.health(),
             t.listSessions({ history: wantHistory }),
@@ -465,6 +471,7 @@ function App() {
               })),
           ])
           if (stale()) return
+          historyOnWay.current.delete(id)
           // ⚠️ Folding is a pure function (`applyPage`). **Pass whether it was requested**
           //    (guessing from the row count can't distinguish a "correct 0 items")
           const list = applyPage(page, {
@@ -495,6 +502,7 @@ function App() {
           pollRef.current[id] = notePoll(pollRef.current[id], true, startedAt, { partial: !perms.known })
         } catch (err) {
           if (stale()) return
+          historyOnWay.current.delete(id)
           // ★ Count failures (if they continue, widen the fallback polling interval)
           pollRef.current[id] = notePoll(pollRef.current[id], false, startedAt)
           markOffline(t.endpoint.id, err instanceof Error ? err.message : String(err), isUnreachable(err))
@@ -738,8 +746,8 @@ function App() {
    *    would also skip the grace period (= the 2026-08-14 lie comes back).
    */
   const confirmedWait = useRef<ConfirmedWait | null>(null)
-  /** ★ The PC the open thread was last listed by */
-  const lastOwner = useRef<{ sessionId: string; endpointId: string }>()
+  /** ★ The PC the open thread was last listed by, and its name there (kept on screen while it moves to the history) */
+  const lastOwner = useRef<{ sessionId: string; endpointId: string; title?: string }>()
   /**
    * ★ Two panes (2026-12-03 / `ui/layout.ts`): the list on the left, this on the right.
    * ⚠️ Not before there is a connection (the first-run guide is the whole screen, as before).
@@ -790,6 +798,18 @@ function App() {
    */
   openMissing.current =
     route.kind === 'session' && !rows.some((r) => r.sessionId === route.id)
+  // ★ The history changed (the open session just ended, say): fetch it now, not at the next signal or poll (`historyDue`)
+  const due = historyDue(all, {
+    open: showAll,
+    missingOpenSession: openMissing.current,
+    ...(route.kind === 'session' && lastOwner.current?.sessionId === route.id ? { ownerId: lastOwner.current.endpointId } : {}),
+  })
+  const dueKey = due.map((d) => `${d.id}:${d.rev}`).join(' ')
+  // ⚠️ Declared after the effects that fetch when the history opens or a thread is opened: theirs is already on its way
+  useEffect(() => {
+    const ids = due.map((d) => d.id).filter((id) => !historyOnWay.current.has(id))
+    if (ids.length > 0) void refreshRef.current?.(new Set(ids))
+  }, [dueKey])
   const groups = groupSessions(rows)
   // ⚠️ **Count synthetic rows too** (codex review low #1, 2026-08-18). Without them, when the second machine
   //    has only "approval on the first turn", it looks like one machine and **which PC is unclear**
@@ -820,9 +840,6 @@ function App() {
     // ⚠️⚠️ **The decision is `pickOwner` in `ui/history.ts`** (written in `.tsx` it can't be checked mechanically).
     //    Two stages: search live across all endpoints, then fall back to history (reasons in the comment there).
     const owner = pickOwner(all, openSessionId)
-    // ★ One that just ended may be in no list any more: its screen stays with its PC (it fell to the first PC, and the note
-    //   on how to go on with it was gone / codex review 2027-01-01)
-    if (owner) lastOwner.current = { sessionId: openSessionId, endpointId: owner.endpoint.id }
     // ★ Sessions without a transcript yet (synthetic rows) aren't in `sessions`, so
     //   use **the endpoint the approval card came from** (approval answers have long been sent by endpointId)
     const permEndpoint = pendingPerms.find((p) => p.sessionId === openSessionId)?.endpointId
@@ -839,6 +856,9 @@ function App() {
     // ⚠️ The row shown uses **the same priority** as `pickOwner` (live first). Written separately,
     //    it becomes "the owner is B but the row shown is A's old history"
     const real = pickRow(all, openSessionId)
+    // ★ One that just ended may be in no list any more: its screen stays with its PC (it fell to the first PC, and the note
+    //   on how to go on with it was gone / codex review 2027-01-01)
+    if (owner) lastOwner.current = { sessionId: openSessionId, endpointId: owner.endpoint.id, title: real?.title }
     /**
      * ★ The row used for display. **Includes synthetic rows** (codex review medium #1, 2026-08-18).
      *   Without them, a row shown in the list as "awaiting approval · Bash" / "needs attention"
@@ -903,6 +923,7 @@ function App() {
         transport={transport}
         sessionId={openSessionId}
         session={session}
+        lastTitle={lastOwner.current?.sessionId === openSessionId ? lastOwner.current.title : undefined}
         /**
          * ★★ Whether sending is allowed is **passed separately**. Having a `session` doesn't mean it can be sent to.
          *

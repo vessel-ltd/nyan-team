@@ -136,6 +136,29 @@ export function shouldFetchHistory(o: {
 }
 
 /**
+ * ★ The endpoints whose history is to be fetched **now**, from the answers held (2027-01-01).
+ *
+ * ⚠️ `refresh` decides with the state **before** its answer, so the answer that says "the history changed" never brings
+ *    the history itself: that waited for the next signal or poll. An ended Claude session signals several times; an ended
+ *    Codex one once ⇒ its open screen showed the start of the id as its name for over a minute (measured).
+ * ⚠️ Only endpoints that answered (a revision is known, no error): startup and failures keep their own schedule.
+ * ★ It ends by itself: a fetch with history makes `loadedRev` equal `rev` (`shouldFetchHistory`).
+ *
+ * @param ownerId the endpoint the open session was last listed by. A missing session is looked for there only (the other
+ *   PCs' whole history is not fetched for it); unknown = everywhere.
+ */
+export function historyDue(
+  all: readonly (ListState & { endpoint: { id: string }; error?: string })[],
+  o: { open: boolean; missingOpenSession: boolean; ownerId?: string },
+): { id: string; rev: string }[] {
+  return all.flatMap((s) => {
+    if (s.rev === null || s.error !== undefined) return []
+    const missingOpenSession = o.missingOpenSession && (o.ownerId === undefined || o.ownerId === s.endpoint.id)
+    return shouldFetchHistory({ open: o.open, missingOpenSession, state: s }) ? [{ id: s.endpoint.id, rev: s.rev }] : []
+  })
+}
+
+/**
  * How to fold when an endpoint goes down.
  *
  * ⚠️ Sessions on a down machine must not claim to be "running" (external review of 2026-08-12).
