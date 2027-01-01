@@ -8,7 +8,7 @@
 // ⚠️ The decision to refuse (approval card showing, dialog open on the PC, rapid repeats) belongs to the **agent**
 //   (`agent/src/routes/command.ts`). The screen just shows the reason as-is.
 
-import type { AgentFeature, CommandId, SessionSummary, AutoApproveDuration } from '../../../shared/types.ts'
+import type { AgentFeature, CommandId, CommandResult, SessionSummary, AutoApproveDuration } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
 import { isCodex } from './tool.ts'
 
@@ -232,9 +232,16 @@ export function commandUi(id: ConfirmKind, session: Pick<SessionSummary, 'tool' 
       label: base.label,
       title: base.title,
       get body() {
+        // ★ One the phone started goes back to the history; any other may be open on the PC, and is left in the archive
+        if (session?.background !== true) {
+          return t(
+            'この Codex の会話を閉じて、Codex のアーカイブに入れます。PC で開いているときは、その画面に「アーカイブされた」と出て、U キーで続けられます。画面が無くても、PC の codex resume で開けます（コマンドは終了したあとに出ます）。応答中や承認待ちのときは終了しません（先に止めてください）。⚠️ この会話が動かしている子（サブエージェント）も止まります。',
+            'Closes this Codex conversation and puts it in the archive of Codex. If it is open on the PC, the screen there says so, and U goes on with it. Without that screen, codex resume on the PC opens it (the command is shown once it has ended). It is not ended while it works or waits for an approval (stop it first). ⚠️ Subagents it started stop too.',
+          )
+        }
         return t(
-          'この Codex の会話を閉じます。記録は残り、続きは PC の codex resume で開けます。応答中や承認待ちのときは終了しません（先に止めてください）。⚠️ この会話が動かしている子（サブエージェント）も止まり、PC でも開いているときはそこでも閉じます。',
-          'Closes this Codex conversation. Its record stays, and you can go on with it on the PC with codex resume. It is not ended while it works or waits for an approval (stop it first). ⚠️ Subagents it started stop too, and if it is open on the PC, it closes there as well.',
+          'この Codex の会話を閉じます。記録は残り、続きは PC の codex resume で開けます。応答中や承認待ちのときは終了しません（先に止めてください）。⚠️ この会話が動かしている子（サブエージェント）も止まります。',
+          'Closes this Codex conversation. Its record stays, and you can go on with it on the PC with codex resume. It is not ended while it works or waits for an approval (stop it first). ⚠️ Subagents it started stop too.',
         )
       },
       ok: base.ok,
@@ -358,6 +365,19 @@ export const NEEDS_FEATURE: Record<ConfirmKind, AgentFeature> = {
 /** ★ What an agy row may run, by the agent's mark (`exit` never: not measured on agy) */
 const AGY_MARKS: Partial<Record<KeyedConfirmKind, AgentFeature>> = { compact: 'agy-compact', clear: 'agy-clear' }
 
+/** ★ What to say once it was taken */
+export function sentText(id: ConfirmKind, session: Pick<SessionSummary, 'tool' | 'background'> | undefined, res: Pick<CommandResult, 'window' | 'attach'> | undefined): string {
+  // ★ Its record stays in the archive of Codex: say where to go on
+  if (res?.window) {
+    const how = res.attach
+    return t(
+      `終了しました。PC の Codex の画面が開いていれば、U キーで続けられます。${how ? `開いていなければ、PC で ${how} を実行してください。` : ''}`,
+      `Ended. If its Codex screen is open on the PC, press U there to go on with it.${how ? ` If not, run ${how} on the PC.` : ''}`,
+    )
+  }
+  return commandUi(id, session).sent
+}
+
 export function commandView(
   session: SessionSummary | undefined,
   /** ⚠️ **Only operations delivered by keystrokes** (`auto-approve` is excluded by type; see above) */
@@ -377,9 +397,10 @@ export function commandView(
   // Not in the list (= unknown whether alive) / not running ⇒ do not show
   if (!session || !session.live) return { show: false, disabled: true, label: ui.label }
   // ★ A Codex row: `compact`, and `exit` for one started from the phone, each with its own mark (`actionFeatures` / `tool.ts`).
+  //   ★ `exit` for any other needs `codex-exit-any` (an agent of 1.0.21 refuses it).
   //   ⚠️ No key route is involved (the daemon compacts), so `sendRoute` is not looked at.
   if (isCodex(session)) {
-    const can = id === 'compact' ? features?.includes('codex-compact') : id === 'exit' && session.background === true && features?.includes('codex-exit')
+    const can = id === 'compact' ? features?.includes('codex-compact') : id === 'exit' && (features?.includes('codex-exit-any') || (session.background === true && features?.includes('codex-exit')))
     if (!can) return { show: false, disabled: true, label: ui.label }
     return phase === 'sending' ? { show: true, disabled: true, label: `${ui.label}…` } : { show: true, disabled: false, label: ui.label }
   }

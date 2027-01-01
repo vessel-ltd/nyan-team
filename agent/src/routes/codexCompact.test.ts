@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { CodexEndResult, CodexSendResult } from '../codex/daemon.ts'
+import type { CodexRowEnd } from '../codex/run.ts'
 import { HttpError } from '../router.ts'
 import { codexCommand } from './command.ts'
 
@@ -54,12 +55,11 @@ test('★ compact on a listed Codex row goes to the daemon', async () => {
   assert.equal(res?.id, 'compact')
 })
 
-test('★ exit is refused for a Codex row the phone did not start (400) — never a fall-through to keystrokes', async () => {
+test('★ exit on a Codex id no line lists now: "not open" (409) — never a fall-through to keystrokes', async () => {
   const w = codexWorld()
-  assert.equal(await status(codexCommand(CODEX_ID, 'exit', w.codex)), 400)
-  // A Codex id no line lists now is refused the same way (it must not reach the Claude route)
+  assert.equal(await status(codexCommand(CODEX_ID, 'exit', w.codex)), 409, 'gone between the check and the end')
   const other = 'codex-ffffffffffffffff-01a1d8d9-66fc-7823-968f-c97d7234176e'
-  assert.equal(await status(codexCommand(other, 'exit', w.codex)), 400)
+  assert.equal(await status(codexCommand(other, 'exit', w.codex)), 409)
   assert.equal(await status(codexCommand(CODEX_ID, 'clear' as 'exit', w.codex)), 400)
   assert.deepEqual(w.asked, [`end ${CODEX_ID}`, `end ${other}`])
 })
@@ -93,9 +93,12 @@ test('★ the endpoint asks the Codex side before the Claude route (a Codex id n
   assert.ok(/if \(viaCodex\) return viaCodex/.test(fn.slice(codexAt, claudeAt)))
 })
 
-test('★ exit on one the phone started: ended (its record kept or not), 409 while it works', async () => {
-  const run = (r: CodexEndResult) => codexCommand(CODEX_ID, 'exit', { ...codexWorld().codex, end: async () => r })
-  assert.equal((await run({ ok: true, kept: true }))?.id, 'exit')
+test('★ exit: ended (its record kept or not), 409 while it works; open on the PC ⇒ said, with the command to open it again', async () => {
+  const run = (r: CodexRowEnd) => codexCommand(CODEX_ID, 'exit', { ...codexWorld().codex, end: async () => r })
+  const plain = await run({ ok: true, kept: true, attach: 'codex resume X' })
+  assert.deepEqual([plain?.id, plain?.window, plain?.attach], ['exit', undefined, undefined])
+  const open = await run({ ok: true, kept: false, window: true, attach: 'codex resume X' })
+  assert.deepEqual([open?.id, open?.window, open?.attach], ['exit', true, 'codex resume X'])
   assert.equal(await status(run({ ok: true, kept: false })), 409, 'a record left in the archive is said')
-  for (const reason of ['busy', 'not-listed', 'failed'] as const) assert.equal(await status(run({ ok: false, reason })), 409, reason)
+  for (const reason of ['busy', 'not-listed', 'failed', 'reopened', 'unsure'] as const) assert.equal(await status(run({ ok: false, reason })), 409, reason)
 })

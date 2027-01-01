@@ -383,6 +383,8 @@ export type AgentFeature =
   | 'codex-compact'
   /** ★ `exit` for a Codex conversation started from the phone (`background` on its row / 2027-01-01) */
   | 'codex-exit'
+  /** ★ `exit` for any open Codex conversation, also one opened on the PC. ⚠️ An agent without it refuses those (400) */
+  | 'codex-exit-any'
   /** ★ `GET /usage`: each account's plan limits (5-hour / weekly windows), Claude and Codex (2026-11-17) */
   | 'usage'
   /** ★ `GET /usage/history` (usage history kept on the PC / 2026-11-27) */
@@ -1485,6 +1487,10 @@ export interface CommandResult {
   ok: true
   at: string
   id: CommandId
+  /** ★ `exit` of a Codex conversation that may be open on the PC: it is in the archive of Codex, and a screen there offers to go on */
+  window?: true
+  /** ★ With `window`: the command that opens it again (shown, never run by us) */
+  attach?: string
 }
 
 /* ---- Starting a session from the phone (`GET` / `POST /start` / 2026-12-30) ---- */

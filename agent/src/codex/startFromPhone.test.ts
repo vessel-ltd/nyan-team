@@ -54,7 +54,7 @@ async function world(t: TestContext, opts: { enabled?: boolean; daemon?: boolean
           asked.push({ method: m.method, params: p })
           let result: unknown = {}
           if (m.method === 'thread/loaded/list') result = { data: [...threads.keys()], nextCursor: null }
-          if (m.method === 'thread/read') result = { thread: threads.get(String(p.threadId)) }
+          if (m.method === 'thread/read') result = { thread: threads.get(String(p.threadId)) ?? { id: p.threadId, status: { type: 'notLoaded' } } }
           if (m.method === 'config/read') result = { config: { projects } }
           if (m.method === 'thread/start') {
             const thread = {
@@ -127,9 +127,25 @@ test('★★★ started: marked as the phone\'s, also after a restart of the age
   await w.run()
   for (let i = 0; i < 2000 && !(await mine()); i++) await new Promise((r) => setImmediate(r))
   assert.equal((await mine())?.background, true, 'forgotten over a restart')
-  assert.equal((await codexCommand(res.sessionId!, 'exit'))?.ok, true)
+  const ended = await codexCommand(res.sessionId!, 'exit')
+  assert.deepEqual([ended?.ok, ended?.window], [true, undefined])
+  assert.ok(w.asked.some((a) => a.method === 'thread/unarchive'), 'its record is missing from the history')
   for (let i = 0; i < 200 && readFileSync(w.file, 'utf8').includes(ID); i++) await new Promise((r) => setTimeout(r, 5))
   assert.deepEqual(JSON.parse(readFileSync(w.file, 'utf8')), { v: 1, ids: [] })
+})
+
+test('★★★ ended from the phone when it was not started there: left in the archive (a window on the PC would open it again), with the command to go on', async (t) => {
+  const w = await world(t)
+  const res = await startRoute(post({ tool: 'codex', account: '.codex', folder: w.folder, text: 'hi' }))
+  // As if it had been opened on the PC: the mark is gone with its close
+  writeFileSync(w.file, JSON.stringify({ v: 1, ids: [] }))
+  await w.run()
+  for (let i = 0; i < 2000 && !(await codexRows()).some((r) => r.sessionId === res.sessionId); i++) await new Promise((r) => setImmediate(r))
+  assert.equal((await codexRows()).find((r) => r.sessionId === res.sessionId)?.background, undefined)
+  const ended = await codexCommand(res.sessionId!, 'exit')
+  assert.deepEqual([ended?.ok, ended?.window], [true, true])
+  assert.match(ended?.attach ?? '', new RegExp(`codex resume ${ID}$`))
+  assert.ok(!w.asked.some((a) => a.method === 'thread/unarchive'))
 })
 
 test('★★★ refused before anything starts: a path, an untrusted or missing folder, another profile, a command, off', async (t) => {

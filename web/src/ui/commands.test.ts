@@ -9,6 +9,7 @@ import {
   COMMAND_UI,
   DRAFT_WARNING,
   commandUi,
+  sentText,
   commandView,
   confirmNote,
   confirmTitle,
@@ -283,14 +284,25 @@ test('★ a Codex row: only compact, only with the agent\'s codex-compact, never
   assert.equal(commandView(claudeRow, 'compact', 'ready', ['codex-compact']).show, false)
 })
 
-test('★★ a Codex row: "End" only for one started from the phone, with the agent\'s codex-exit; its own wording (2027-01-01)', () => {
+test('★★ a Codex row: "End" with the agent\'s codex-exit-any; an agent of 1.0.21 only for one started from the phone; its own wording (2027-01-01)', () => {
   const mine = { ...codexRow, background: true as const }
   const f = actionFeatures(mine, [...ALL, 'codex-compact', 'codex-exit'])
   assert.deepEqual(IDS.filter((id) => commandView(mine, id, 'ready', f).show), ['compact', 'exit'])
-  assert.equal(commandView(codexRow, 'exit', 'ready', f).show, false, 'one with its window on the PC')
+  assert.equal(commandView(codexRow, 'exit', 'ready', f).show, false, 'one with its window on the PC: that agent refuses it')
+  const any = actionFeatures(codexRow, [...ALL, 'codex-compact', 'codex-exit', 'codex-exit-any'])
+  assert.deepEqual(IDS.filter((id) => commandView(codexRow, id, 'ready', any).show), ['compact', 'exit'])
+  assert.equal(commandView({ ...codexRow, live: false }, 'exit', 'ready', any).show, false, 'a closed one')
+  assert.equal(commandView(claudeRow, 'exit', 'ready', ['codex-exit-any']).show, false)
   assert.equal(commandView(mine, 'exit', 'ready', actionFeatures(mine, [...ALL, 'codex-compact'])).show, false, 'an older agent')
   assert.match(commandUi('exit', mine).body, /記録は残り/)
+  // ⚠️ Only the other kind goes to the archive (and says so on the PC)
+  assert.ok(!/アーカイブ/.test(commandUi('exit', mine).body))
+  assert.match(commandUi('exit', codexRow).body, /アーカイブ.*U キー.*codex resume/)
   assert.equal(confirmNote('exit', mine), undefined)
+  // ★ Open on the PC: how to go on there, with the command (the row is gone by then)
+  assert.equal(sentText('exit', codexRow, { ok: true, at: '', id: 'exit' } as never), commandUi('exit', codexRow).sent)
+  assert.match(sentText('exit', codexRow, { window: true, attach: 'codex resume ID' }), /U キー.*codex resume ID/)
+  assert.ok(!/undefined/.test(sentText('exit', codexRow, { window: true })))
 })
 
 test('★ a Codex row\'s compact wording: no "draft is sent too", no "the summary stays", says it is idle-only', () => {

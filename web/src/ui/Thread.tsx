@@ -4,6 +4,7 @@ import { subscribeWhileVisible, whileVisible } from '../visibility.ts'
 import { coalesce, followPlan, shouldPull } from './followPlan.ts'
 import { useEffect, useErrorBoundary, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type {
+  CommandResult,
   AgentFeature,
   AutoApproveDuration,
   AutoApproveResult,
@@ -29,6 +30,7 @@ import { SignInLinks } from './SignInLinks.tsx'
 import { sendMark } from './sendMark.ts'
 import {
   commandUi,
+  sentText,
   type KeyedConfirmKind,
   commandView,
   confirmNote,
@@ -1061,6 +1063,7 @@ export function Thread({
     const token = ++runToken.current
     setRunning({ ...target, token })
     setNote(undefined)
+    let taken: CommandResult | undefined
     try {
       // ⚠️ `clear` is a **control key**, not a table command (separate endpoint / `CONTROL_KEYS`)
       if (target.id === 'clear') await transport.clearInput(target.sessionId)
@@ -1072,11 +1075,11 @@ export function Thread({
         // ⚠️ Not over a later toggle's note (a late "on" answer wrote "on" over "turned off" / codex review)
         if (runToken.current === token) setNote({ bad: false, text: autoApproveOnText(res.until) })
         return
-      } else await transport.runCommand(target.sessionId, target.id)
+      } else taken = await transport.runCommand(target.sessionId, target.id)
       // ⚠️⚠️ Checking "does it match the current `sessionId`" here **means nothing**
       //    (`sessionId` is **the closure value of the render that created this function**, so **it always matches**
       //     = measured in 2026-08-25 codex round 7, medium #2. Isolation on switching is handled by `key`)
-      setNote({ bad: false, text: commandUi(target.id, session).sent })
+      setNote({ bad: false, text: sentText(target.id, session, taken) })
     } catch (err) {
       setNote({ bad: true, text: err instanceof Error ? err.message : String(err) })
     } finally {

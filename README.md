@@ -471,7 +471,8 @@ that phone can start work on the PC at any time. Revoke a lost phone with `nyan 
 - Codex sessions start with that PC's own Codex settings (model, sandbox, approvals), as `codex` does in a terminal: if your
   `config.toml` turns approvals or the sandbox off, a session started from the phone runs that way too. Codex must have been
   opened once since the PC started. A session stays open for 7 days without use, or until you end it, or Codex itself restarts
-  (an update, a reboot). `codex resume` on the PC goes on with it at any time.
+  (an update, a reboot). `codex resume` on the PC goes on with it at any time; from then on it closes about a minute after
+  you close it there. Any open Codex session can be ended from the phone; one that is open on the PC offers to go on (press U).
 - The agent's log says which phone started one, and never what you wrote.
 - macOS (from 1.0.18), and Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later; Codex sessions do not need systemd). A PC that
   sleeps cannot be reached: a laptop with its lid closed usually does.

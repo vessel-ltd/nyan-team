@@ -205,8 +205,10 @@ export type CodexStartResult =
   | { ok: false; reason: 'not-running' | 'failed' | 'unsure'; detail?: string }
 
 export type CodexEndResult =
-  /** `kept: false`: ended, but its record is still in Codex's archive (`codex unarchive`) */
-  { ok: true; kept: boolean } | { ok: false; reason: 'not-listed' | 'busy' | 'failed'; detail?: string }
+  /** `kept: false`: ended, and its record is in Codex's archive (`codex unarchive`) */
+  | { ok: true; kept: boolean }
+  /** `reopened`: closed, but a Codex window on the PC opened it again at once / `unsure`: it may have been closed */
+  | { ok: false; reason: 'not-listed' | 'busy' | 'failed' | 'reopened' | 'unsure'; detail?: string }
 
 export type CodexInterruptResult =
   | { ok: true }
@@ -280,8 +282,10 @@ export interface CodexDaemonLine {
   /**
    * ★ End a conversation: archived, which closes it, then taken out of the archive again so that its record stays in the
    *   history (measured; the daemon has no request that only closes). ⚠️ Not while it works or waits.
+   * `toArchive`: left in the archive. ⚠️ For one that may be open in a Codex window on the PC: that window would open it
+   *   again the moment it leaves the archive; left there, it says so and offers to go on (measured on 0.180.0).
    */
-  end(threadId: string): Promise<CodexEndResult>
+  end(threadId: string, toArchive?: boolean): Promise<CodexEndResult>
   /** ★ The folders marked as trusted in this home's settings, as the daemon reads them. `undefined` = cannot be asked now */
   trustedFolders(): Promise<string[] | undefined>
   /**
@@ -394,6 +398,8 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
   }
   /** ★ Conversations being started, until their first message is taken (`start`) */
   const starting = new Set<string>()
+  /** ★ Conversations being ended (`end`) */
+  const ending = new Set<string>()
   const rowsCtx = { machine, account: home.label, idPrefix }
   // ★ `liveRpc` is declared below; this is only called once a line is up
   const closed = new ClosedThreads({
@@ -921,6 +927,46 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
     return { ok: false, reason: f.type === 'cancelled' ? 'busy' : 'failed', detail }
   }
 
+  /**
+   * ★ Closed and out of the archive: did it stay closed? A Codex window that has it open opens it again the moment it leaves
+   *   the archive (measured on 0.180.0: at once). ⚠️ Asked for itself: the row comes back only after a read of its own.
+   * ⚠️ Never closed a second time from here: by then something may have been sent to it. The person presses again, and
+   *    that is an end of its own (`toArchive`), with the guards of one.
+   */
+  async function stayedClosed(threadId: string): Promise<CodexEndResult> {
+    let known = false
+    for (const ms of [300, 700]) {
+      await deps.sleep(ms, abort.signal)
+      const res = await liveRpc?.call('thread/read', { threadId }, { timeoutMs: 1_000 })
+      const thread = res?.ok && isObject(res.result) && isObject(res.result.thread) ? res.result.thread : undefined
+      const status = isObject(thread?.status) ? thread.status.type : undefined
+      known = status !== undefined
+      if (known && status !== 'notLoaded') return { ok: false, reason: 'reopened' }
+    }
+    return known ? { ok: true, kept: true } : { ok: false, reason: 'unsure' }
+  }
+
+  async function endOne(threadId: string, toArchive: boolean): Promise<CodexEndResult> {
+    const res = await startOnIdle(threadId, 'thread/archive', { threadId }, undefined, () => book.endable(threadId))
+    const unsure = !res.ok && res.detail?.endsWith('-unknown') === true
+    if (!res.ok && !unsure) return res
+    // ⚠️ Its close may never reach us (the line dropped right then, and a window opened it again before our next list):
+    //    what ends with it — auto-approve, its team — ends here too, also when it only may have closed. Twice is as once
+    hooks.onClosed?.(idPrefix + threadId)
+    if (toArchive) return res.ok ? { ok: true, kept: false } : { ok: false, reason: 'unsure', ...(res.detail ? { detail: res.detail } : {}) }
+    let lost = false
+    for (let i = 0; i < 4; i++) {
+      // ⚠️ The line of that moment: it may have been dropped and be back
+      const out = await liveRpc?.call('thread/unarchive', { threadId }, { timeoutMs: 3_000 })
+      if (out?.ok) return stayedClosed(threadId)
+      if (out && failureDetail(out.failure).endsWith('-unknown')) lost = true
+      await deps.sleep(700, abort.signal)
+    }
+    if (!res.ok) return res
+    // ⚠️ Not "in the archive" for certain: the request whose answer was lost may have taken it out
+    return lost ? { ok: false, reason: 'unsure' } : { ok: true, kept: false }
+  }
+
   return {
     label: home.label,
     sessionIdOf: (threadId) => idPrefix + threadId,
@@ -1015,16 +1061,15 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
       })
       return result
     },
-    end: async (threadId) => {
-      const res = await startOnIdle(threadId, 'thread/archive', { threadId }, undefined, () => book.endable(threadId))
-      // ⚠️ No answer: it may be in the archive all the same
-      if (!res.ok && !res.detail?.endsWith('-unknown')) return res
-      for (let i = 0; i < 4; i++) {
-        // ⚠️ The line of that moment: it may have been dropped and be back
-        if ((await liveRpc?.call('thread/unarchive', { threadId }, { timeoutMs: 3_000 }))?.ok) return { ok: true, kept: true }
-        await deps.sleep(700, abort.signal)
+    end: async (threadId, toArchive) => {
+      // ⚠️ One at a time: an earlier one still taking it out of the archive would undo a later one that left it there
+      if (ending.has(threadId)) return { ok: false, reason: 'busy' }
+      ending.add(threadId)
+      try {
+        return await endOne(threadId, toArchive === true)
+      } finally {
+        ending.delete(threadId)
       }
-      return res.ok ? { ok: true, kept: false } : res
     },
     trustedFolders: async () => {
       const res = await liveRpc?.call('config/read', { includeLayers: false }, { timeoutMs: 5_000 })

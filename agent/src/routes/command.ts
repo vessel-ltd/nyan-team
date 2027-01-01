@@ -31,6 +31,7 @@ import { hasPendingForSession } from '../permission.ts'
 import { HttpError, readJsonBody, type Ctx } from '../router.ts'
 import { t } from '../../../shared/i18n.ts'
 import { isCodexSessionId, type CodexEndResult, type CodexSendResult } from '../codex/daemon.ts'
+import type { CodexRowEnd } from '../codex/run.ts'
 import { shortSessionId } from '../codex/ids.ts'
 import { codexCompact, codexEnd, codexLists } from '../codex/run.ts'
 import { AGY_SEND_REFUSAL, compactAgy } from '../agy/keys.ts'
@@ -103,6 +104,21 @@ const CODEX_END_REFUSAL: Record<Exclude<CodexEndResult, { ok: true }>['reason'],
     ),
   ],
   failed: () => [409, t('Codex を終了できませんでした。もう一度試してください。', 'Could not end it. Try again.')],
+  // ★ It is an ordinary one by now (its mark went with the close): the next press leaves it in the archive
+  reopened: () => [
+    409,
+    t(
+      'PC の Codex の画面で開いているため、その画面がすぐ開き直しました。閉じるには、もう一度「終了する」を押してください。',
+      'It is open in a Codex window on the PC, which opened it again at once. To close it, end it once more.',
+    ),
+  ],
+  unsure: () => [
+    409,
+    t(
+      '閉じたか確かめられませんでした。一覧で確かめてください。一覧にも履歴にも無いときは、PC の codex unarchive で戻せます。',
+      'Could not tell whether it was closed. Check the list. If it is neither there nor in the history, codex unarchive on the PC brings it back.',
+    ),
+  ],
 }
 
 /**
@@ -110,14 +126,14 @@ const CODEX_END_REFUSAL: Record<Exclude<CodexEndResult, { ok: true }>['reason'],
  *
  * `compact` by the daemon (`thread/compact/start`): no keystrokes, no inbox, nothing typed on the PC.
  * ⚠️⚠️ Only while the thread is idle (`compact` in `daemon.ts`): the daemon aborts a running or waiting turn to compact.
- * ★ `exit` only for a conversation started from the phone (`codexEnd` / 2027-01-01): any other has its window on the PC.
+ * ★ `exit` ends it (`codexEnd` / 2027-01-01), also one that is open on the PC: its screen there then offers to go on.
  * ⚠️ A Codex row id that no line lists now is "not open" — never handed to the Claude routes (same as `codexStop`).
  */
 export async function codexCommand(
   sessionId: string,
   id: CommandId,
   /** ★ Injected in tests */
-  codex: { lists(id: string): boolean; compact(id: string): Promise<CodexSendResult | undefined>; end(id: string): Promise<CodexEndResult | undefined> } = {
+  codex: { lists(id: string): boolean; compact(id: string): Promise<CodexSendResult | undefined>; end: EndCodex } = {
     lists: codexLists,
     compact: codexCompact,
     end: codexEnd,
@@ -139,9 +155,10 @@ export async function codexCommand(
   return { ok: true, at, id }
 }
 
-async function endCodex(sessionId: string, end: (id: string) => Promise<CodexEndResult | undefined>): Promise<CommandResult> {
-  const res = await end(sessionId)
-  if (!res) throw new HttpError(400, t('スマホから始めた Codex だけ、ここから終了できます。', 'Only a Codex session started from the phone can be ended here.'))
+type EndCodex = (id: string) => Promise<CodexRowEnd | undefined>
+
+async function endCodex(sessionId: string, end: EndCodex): Promise<CommandResult> {
+  const res: CodexRowEnd = (await end(sessionId)) ?? { ok: false, reason: 'not-listed' }
   const short = shortSessionId(sessionId)
   if (!res.ok) {
     console.log(`[codex] not ended thread=${short} reason=${res.reason}${res.detail ? ` (${res.detail})` : ''}`)
@@ -149,12 +166,12 @@ async function endCodex(sessionId: string, end: (id: string) => Promise<CodexEnd
   }
   const at = new Date().toISOString()
   broadcast({ type: 'sessions-changed', at })
-  console.log(`[codex] ended thread=${short}${res.kept ? '' : ' ⚠️ its record is still in the archive of Codex (codex unarchive)'}`)
-  if (!res.kept) {
+  console.log(`[codex] ended thread=${short}${res.window ? ' (open on the PC: left in the archive of Codex)' : res.kept ? '' : ' ⚠️ its record is still in the archive of Codex (codex unarchive)'}`)
+  if (!res.kept && !res.window) {
     // ⚠️ Ended all the same, but "Ended" alone would leave the person looking for it
     throw new HttpError(409, t('会話は閉じましたが、記録が Codex のアーカイブに残りました。PC の codex unarchive で戻せます。', 'It was closed, but its record stayed in the archive of Codex. codex unarchive on the PC brings it back.'))
   }
-  return { ok: true, at, id: 'exit' }
+  return { ok: true, at, id: 'exit', ...(res.window ? { window: true as const, ...(res.attach ? { attach: res.attach } : {}) } : {}) }
 }
 
 /**

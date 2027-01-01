@@ -561,13 +561,23 @@ export async function codexStart(account: string, folder: string, text: string):
   return { ok: true, ...(line.lists(res.threadId) ? { sessionId: line.sessionIdOf(res.threadId) } : {}) }
 }
 
-/** ★ End one the phone started. `undefined` = not such a one (it has a window on the PC, or is not listed) */
-export async function codexEnd(sessionId: string): Promise<CodexEndResult | undefined> {
+/**
+ * ★ End a Codex conversation (2027-01-01). `undefined` = no line lists it right now.
+ *   One the phone started has no window on the PC: its record goes back to the history. Any other is left in the archive
+ *   of Codex (`window`), with the command that opens it again (`attach`).
+ */
+export async function codexEnd(sessionId: string): Promise<CodexRowEnd | undefined> {
   await started.load()
   const found = locate(sessionId)
-  if (!found || !started.has(sessionId)) return undefined
-  return found.line.end(found.threadId)
+  if (!found) return undefined
+  if (started.has(sessionId)) return found.line.end(found.threadId)
+  // ⚠️ Asked first: it is no longer listed once it has ended
+  const how = resumeOf(sessionId)
+  const res = await found.line.end(found.threadId, true)
+  return res.ok ? { ...res, window: true, ...how } : res
 }
+
+export type CodexRowEnd = CodexEndResult & { window?: true; attach?: string }
 
 /** Stop the running turn of a Codex row, or `undefined` if no line lists it right now (= not ours). */
 export async function codexInterrupt(sessionId: string): Promise<CodexInterruptResult | undefined> {

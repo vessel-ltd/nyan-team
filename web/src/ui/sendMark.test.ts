@@ -173,7 +173,7 @@ test('★★ the notices (send, stop, command) share one container', () => {
     // ★ 2026-09-23: switched by language, so it goes through functions (`stopSentNote()`)
     // ★ 2026-09-24: passes whether the input box was cleared too (`stopSentNote(res.cleared === true)`)
     ['stopSentNote\\(res\\.cleared === true', 'the stop notice'],
-    ['commandUi\\(target\\.id, session\\)\\.sent', 'the command notice'],
+    ['sentText\\(target\\.id, session, taken\\)', 'the command notice'],
   ] as const) {
     assert.match(thread, new RegExp(`setNote\\([^)]*${text}`), `${what} does not go through setNote`)
   }

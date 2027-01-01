@@ -1524,3 +1524,9 @@ test('★★ Thread: messages are drawn inside an error boundary that falls back
   assert.doesNotMatch(t, /<Safe key=/)
   assert.match(t, /if \(!error \|\| failedOn\.current\?\.source === source\) return\n\s*failedOn\.current = undefined\n\s*resetError\(\)/)
 })
+
+test('★★ a thread that has just left every list stays with its own PC (with several PCs it fell to the first one, and the note on how to go on was gone / 2027-01-01)', () => {
+  const src = readFileSync(join(SRC, 'main.tsx'), 'utf8')
+  assert.match(src, /if \(owner\) lastOwner\.current = \{ sessionId: openSessionId, endpointId: owner\.endpoint\.id \}/)
+  assert.match(src, /\?\? \(lastOwner\.current\?\.sessionId === openSessionId \? lastOwner\.current\.endpointId : undefined\)\),\n\s*\) \?\? transports\[0\]!/)
+})

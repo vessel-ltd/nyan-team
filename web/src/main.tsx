@@ -738,6 +738,8 @@ function App() {
    *    would also skip the grace period (= the 2026-08-14 lie comes back).
    */
   const confirmedWait = useRef<ConfirmedWait | null>(null)
+  /** ★ The PC the open thread was last listed by */
+  const lastOwner = useRef<{ sessionId: string; endpointId: string }>()
   /**
    * ★ Two panes (2026-12-03 / `ui/layout.ts`): the list on the left, this on the right.
    * ⚠️ Not before there is a connection (the first-run guide is the whole screen, as before).
@@ -818,6 +820,9 @@ function App() {
     // ⚠️⚠️ **The decision is `pickOwner` in `ui/history.ts`** (written in `.tsx` it can't be checked mechanically).
     //    Two stages: search live across all endpoints, then fall back to history (reasons in the comment there).
     const owner = pickOwner(all, openSessionId)
+    // ★ One that just ended may be in no list any more: its screen stays with its PC (it fell to the first PC, and the note
+    //   on how to go on with it was gone / codex review 2027-01-01)
+    if (owner) lastOwner.current = { sessionId: openSessionId, endpointId: owner.endpoint.id }
     // ★ Sessions without a transcript yet (synthetic rows) aren't in `sessions`, so
     //   use **the endpoint the approval card came from** (approval answers have long been sent by endpointId)
     const permEndpoint = pendingPerms.find((p) => p.sessionId === openSessionId)?.endpointId
@@ -829,7 +834,7 @@ function App() {
     const autoEndpoint = autoApproveMarks.find((m) => m.sessionId === openSessionId)?.endpointId
     const transport =
       transports.find(
-        (t) => t.endpoint.id === (owner?.endpoint.id ?? permEndpoint ?? autoEndpoint ?? (justStarted?.sessionId === openSessionId ? justStarted?.endpointId : undefined)),
+        (t) => t.endpoint.id === (owner?.endpoint.id ?? permEndpoint ?? autoEndpoint ?? (justStarted?.sessionId === openSessionId ? justStarted?.endpointId : undefined) ?? (lastOwner.current?.sessionId === openSessionId ? lastOwner.current.endpointId : undefined)),
       ) ?? transports[0]!
     // ⚠️ The row shown uses **the same priority** as `pickOwner` (live first). Written separately,
     //    it becomes "the owner is B but the row shown is A's old history"

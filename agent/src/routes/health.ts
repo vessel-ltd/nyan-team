@@ -66,7 +66,7 @@ export async function health(): Promise<AgentHealth> {
     // ★ `agy-log-follow`: agy rows are listed and followed (always on: there is nothing to start; no agy ⇒ no rows)
     features: [
       ...AGENT_FEATURES,
-      ...(codexEnabled() ? (['codex-sessions', 'codex-log-follow', 'codex-send', 'codex-auto-approve', 'codex-interrupt', 'codex-compact', 'codex-exit'] as const) : []),
+      ...(codexEnabled() ? (['codex-sessions', 'codex-log-follow', 'codex-send', 'codex-auto-approve', 'codex-interrupt', 'codex-compact', 'codex-exit', 'codex-exit-any'] as const) : []),
       // ★ `GET` / `POST /start`: only while it is on in config.json and this PC can do it (`claude/start.ts`)
       ...((await startBlocked()) === undefined ? (['start-session'] as const) : []),
       'agy-log-follow',

@@ -63,8 +63,9 @@ const CODEX_GRANTS: ReadonlyArray<readonly [AgentFeature, readonly AgentFeature[
   ['codex-auto-approve', ['auto-approve', 'auto-approve-24h']],
   // ★ Compact only (`commandView` reads it for a Codex row; `slash-commands` is never granted ⇒ no `clear`)
   ['codex-compact', ['codex-compact']],
-  // ★ Ending one started from the phone (`commandView` looks at `background` too)
+  // ★ Ending one started from the phone (`commandView` looks at `background` too), and any other
   ['codex-exit', ['codex-exit']],
+  ['codex-exit-any', ['codex-exit-any']],
 ]
 
 /** The features to use for **actions on this row**. A Codex row gets only what its own marks grant. */

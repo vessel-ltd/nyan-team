@@ -1,9 +1,9 @@
 // ★ Which Codex conversations the phone started (2027-01-01 / docs/CODEX.md §8). They have no window on the PC, so only
-//   these can be ended from the phone, and only these say how to open them there.
+//   these say how to open them there, and nothing on the phone points at a PC screen for them.
 //
 // ⚠️ An entry goes once its conversation closes: opened on the PC afterwards, it is an ordinary one.
 // ⚠️ Kept in a file: the conversation outlives a restart of this agent. A broken file is left as it is (never written over);
-//    all that is lost is the "End" button.
+//    all that is lost is how to open them on the PC.
 
 import { readJsonFile, writeJson } from '../state.ts'
 
@@ -28,7 +28,7 @@ export class StartedThreads {
       const ids = file.kind === 'ok' && file.value.v === 1 ? file.value.ids : undefined
       if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) {
         this.#broken = true
-        console.warn(`[codex] ⚠️ ${FILE} cannot be used (left as it is): conversations started from the phone cannot be ended from there`)
+        console.warn(`[codex] ⚠️ ${FILE} cannot be used (left as it is): the phone does not say how to open the conversations it started on the PC`)
         return
       }
       // ⚠️ What was added while this read ran stays, and is the newer

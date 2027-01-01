@@ -46,6 +46,12 @@ class FakeDaemon {
   turnStartError: { code: number; message: string } | undefined
   threadStartError: { code: number; message: string } | undefined
   unarchiveFails = false
+  /** ★ A Codex window on the PC has it open: it opens it again the moment it leaves the archive, with this status */
+  windowOpen: unknown
+  /** ★ Closed by the archive: like the real one, still read, as `notLoaded` (measured) */
+  ended = new Map<string, Record<string, unknown>>()
+  /** Its close is never told */
+  quietClose = false
   silentArchive = false
   /** `config/read` answers with this (unset = an error) */
   config: Record<string, unknown> | undefined
@@ -133,7 +139,7 @@ class FakeDaemon {
         break
       case 'thread/read': {
         // ★ What the daemon would serve now; the answer itself may be held back (`readGate`)
-        const t = this.threads.get(String(params.threadId)) ?? this.saved?.find((x) => x.id === params.threadId)
+        const t = this.threads.get(String(params.threadId)) ?? this.ended.get(String(params.threadId)) ?? this.saved?.find((x) => x.id === params.threadId)
         // ★ Like the real daemon: no turns without `includeTurns`
         if (t) void this.readGate.then(() => reply({ thread: withoutTurns(t) }))
         else push(JSON.stringify({ id: msg.id, error: { code: -32600, message: 'not found' } }))
@@ -182,13 +188,20 @@ class FakeDaemon {
       }
       case 'thread/archive':
         if (this.silentArchive) break
-        this.threads.delete(String(params.threadId))
+        this.close(String(params.threadId))
         reply({})
-        this.notify('thread/status/changed', { threadId: params.threadId, status: { type: 'notLoaded' } })
+        if (!this.quietClose) this.notify('thread/status/changed', { threadId: params.threadId, status: { type: 'notLoaded' } })
         break
       case 'thread/unarchive':
         if (this.unarchiveFails) push(JSON.stringify({ id: msg.id, error: { code: -32603, message: 'locked' } }))
-        else reply({ thread: {} })
+        else {
+          reply({ thread: {} })
+          if (this.windowOpen) {
+            const id = String(params.threadId)
+            this.threads.set(id, thread(id, { status: this.windowOpen }))
+            this.notify('thread/status/changed', { threadId: id, status: this.windowOpen })
+          }
+        }
         break
       case 'thread/delete':
         reply({})
@@ -200,6 +213,11 @@ class FakeDaemon {
       default:
         push(JSON.stringify({ id: msg.id, error: { code: -32601, message: 'unknown' } }))
     }
+  }
+
+  close(id: string): void {
+    this.ended.set(id, thread(id, { status: { type: 'notLoaded' } }))
+    this.threads.delete(id)
   }
 
   notify(method: string, params: unknown): void {
@@ -2190,8 +2208,69 @@ test('★★ end: archived and taken out again; never while it works or waits; i
   assert.deepEqual(await line.end('failed'), { ok: true, kept: false })
   assert.deepEqual(sentTo(w, 'thread/archive'), [{ threadId: 'idle' }, { threadId: 'failed' }])
   assert.deepEqual(sentTo(w, 'thread/unarchive'), [{ threadId: 'idle' }, ...Array(4).fill({ threadId: 'failed' })])
-  assert.deepEqual(closed.map((id) => line.threadOf(id)), ['idle', 'failed'])
+  assert.deepEqual([...new Set(closed.map((id) => line.threadOf(id)))], ['idle', 'failed'])
   assert.deepEqual(line.rows().map((r) => line.threadOf(r.sessionId)).sort(), ['busy', 'waiting'])
+})
+
+test('★★★ end: open in a window on the PC, which opens it again at once ⇒ said, never closed a second time by itself; to the archive ⇒ closed for good', async () => {
+  const w = world()
+  w.daemon.threads.set('t1', thread('t1'))
+  const line = start(w)
+  await until(() => line.rows().length === 1, 'the snapshot')
+  w.daemon.windowOpen = { type: 'idle' }
+  assert.deepEqual(await line.end('t1'), { ok: false, reason: 'reopened' })
+  assert.equal(sentTo(w, 'thread/archive').length, 1, '⚠️⚠️ something may have been sent to it meanwhile')
+  await until(() => line.rows().length === 1, 'its row again')
+  // ★ The next press
+  assert.deepEqual(await line.end('t1', true), { ok: true, kept: false })
+  assert.equal(sentTo(w, 'thread/archive').length, 2)
+  assert.equal(sentTo(w, 'thread/unarchive').length, 1, 'taken out again: the window would open it')
+  await until(() => line.rows().length === 0, 'gone from the list')
+})
+
+test('★★ end: whether it stayed closed could not be asked ⇒ not called ended; to the archive without an answer: unsure', async () => {
+  const w = world()
+  for (const id of ['t1', 't2']) w.daemon.threads.set(id, thread(id))
+  const closed: string[] = []
+  const line = startLine(w, { closed }, 30)
+  started.push(line)
+  await until(() => line.rows().length === 2, 'the snapshot')
+  w.daemon.readGate = new Promise(() => undefined)
+  w.daemon.windowOpen = { type: 'idle' }
+  assert.deepEqual(await line.end('t1'), { ok: false, reason: 'unsure' })
+  w.daemon.silentArchive = true
+  const before = closed.length
+  assert.deepEqual(await line.end('t2', true), { ok: false, reason: 'unsure', detail: 'timeout-unknown' })
+  assert.deepEqual(closed.slice(before).map((id) => line.threadOf(id)), ['t2'], '⚠️⚠️ auto-approve would stay on if it was closed and opened again')
+})
+
+test('★★★ end: a second one while the first still runs is refused (the first would take it out of the archive again)', async () => {
+  const w = world()
+  w.daemon.threads.set('t1', thread('t1'))
+  const line = start(w)
+  await until(() => line.rows().length === 1, 'the snapshot')
+  const g = gate()
+  w.daemon.readGate = g.promise
+  w.daemon.windowOpen = { type: 'idle' }
+  const first = line.end('t1')
+  await until(() => sentTo(w, 'thread/unarchive').length === 1, 'out of the archive')
+  assert.deepEqual(await line.end('t1', true), { ok: false, reason: 'busy' })
+  assert.equal(sentTo(w, 'thread/archive').length, 1)
+  g.open()
+  assert.deepEqual(await first, { ok: false, reason: 'reopened' })
+})
+
+test('★★★ end: what ends with a conversation ends even when its close never reaches us', async () => {
+  for (const toArchive of [true, false]) {
+    const w = world()
+    w.daemon.threads.set('t1', thread('t1'))
+    const closed: string[] = []
+    const line = start(w, { closed })
+    await until(() => line.rows().length === 1, 'the snapshot')
+    w.daemon.quietClose = true
+    await line.end('t1', toArchive)
+    assert.deepEqual(closed.map((id) => line.threadOf(id)), ['t1'], '⚠️⚠️ auto-approve would stay on for the reopened one')
+  }
 })
 
 test('★★ trustedFolders: only those marked "trusted"', async () => {
@@ -2252,6 +2331,7 @@ test('★★ end: no answer to the archiving ⇒ it is taken out of the archive 
     await until(() => line.rows().length === 1, 'the snapshot')
     w.daemon.silentArchive = true
     w.daemon.unarchiveFails = !archived
+    if (archived) w.daemon.close('t1')
     assert.deepEqual(await line.end('t1'), archived ? { ok: true, kept: true } : { ok: false, reason: 'failed', detail: 'timeout-unknown' })
   }
 })
