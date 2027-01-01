@@ -17,7 +17,7 @@ import { peers } from './peers.ts'
 import { permissionAnswer, permissionRequest, permissions, permissionSignIn } from './permission.ts'
 import { pushStatus, pushSubscribe, pushTest, pushUnsubscribe } from './push.ts'
 import { sessionFollow, sessionLog, sessions } from './sessions.ts'
-import { sessionDismiss, startOptions, startRoute } from './start.ts'
+import { sessionDismiss, startCodexRoute, startOptions, startRoute } from './start.ts'
 import { uploadRoutes } from './uploads.ts'
 
 export function buildRouter(): Router {
@@ -53,6 +53,7 @@ export function buildRouter(): Router {
   // ★★ Start a session from the phone (off unless config.json says so / claude/start.ts). ⚠️ POST only
   router.get('/start', startOptions)
   router.post('/start', startRoute)
+  router.post('/start/codex', startCodexRoute)
   // ★ Toggle auto-approve mode (per session, with an expiry / autoApprove.ts).
   //   ⚠️⚠️ **POST only** (with GET, merely getting someone to follow a link could enable auto-approve)
   //   ★ agy too since 2026-11-20 (its cards are answered with keys / `agy/cards.ts` rule 5b; "on" needs a relayed agy)

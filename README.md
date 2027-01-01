@@ -469,9 +469,10 @@ that phone can start work on the PC at any time. Revoke a lost phone with `nyan 
   asking, and refuses what it considers risky. What it still asks comes to the phone as usual. Where auto mode cannot be used (the
   model, or an administrator's setting), Claude Code asks instead.
 - Codex sessions start with that PC's own Codex settings (model, sandbox, approvals), as `codex` does in a terminal: if your
-  `config.toml` turns approvals or the sandbox off, a session started from the phone runs that way too. Codex must have been
-  opened once since the PC started. A session stays open for 7 days without use, or until you end it, or Codex itself restarts
-  (an update, a reboot). `codex resume` on the PC goes on with it at any time; from then on it closes about a minute after
+  `config.toml` turns approvals or the sandbox off, a session started from the phone runs that way too. If Codex is not
+  running on the PC (after a reboot, say), the dialog has a **Start Codex** button: it runs Codex's own
+  `codex app-server daemon start` there, only when you press it. A session stays open for 7 days without use, or until you
+  end it, or Codex itself restarts (an update, a reboot). `codex resume` on the PC goes on with it at any time; from then on it closes about a minute after
   you close it there. Any open Codex session can be ended from the phone; one that is open on the PC offers to go on (press U).
 - The agent's log says which phone started one, and never what you wrote.
 - macOS (from 1.0.18), and Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later; Codex sessions do not need systemd). A PC that
@@ -509,6 +510,8 @@ Codex socket to connect to). To turn it off, put this in `~/.nyan-remote/config.
    just started and the agent talks to it before your `codex` does, Codex treats the daemon as started by an unofficial
    client, and the MCP dependencies that skills rely on are not handled for the sessions it then runs. The agent waits a
    few seconds before talking to a daemon that has just started, which makes this unlikely, but it cannot rule it out.
+   It is always so for a daemon you start from the phone. `codex app-server daemon restart` on the PC, with `codex` opened
+   right after it, puts it right (this interrupts running work).
 3. **Codex calls its daemon experimental.** This was built and tested against `codex-cli` 0.169.0 on Linux (macOS is
    not tested yet). A Codex update can change the daemon and break this until we catch up.
 
@@ -516,7 +519,7 @@ How it works:
 
 - You keep starting `codex` the way you always do. nyan-team installs **no hooks and no wrapper** for Codex. Under
   `~/.codex` it adds only what the `nyan-team` skill needs ([the list](#what-the-installer-changes-on-your-pc)).
-  The agent never starts the Codex daemon; it connects over its local socket, lists
+  The agent starts the Codex daemon only when you press **Start Codex** on the phone; otherwise it connects over its local socket, lists
   the sessions it has loaded, and reads their turns.
 - **Approvals**: a command approval, a file change (when its diff can be shown) and a question appear on the phone as
   cards. The PC prompt stays; answer in either place. **Allow** runs that one command or change. **Deny** does what

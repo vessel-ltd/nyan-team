@@ -133,9 +133,9 @@ export async function startAccounts(dirs: ConfigDir[]): Promise<StartAccount[]> 
  */
 const LAUNCH = 'cd -- "$1" || exit 97; if [ -n "$2" ]; then export CLAUDE_CONFIG_DIR="$2"; else unset CLAUDE_CONFIG_DIR; fi; shift 2; exec "$@"'
 
-/** ⚠️ bash and zsh take the same script; any other shell: bash */
-export function loginShell(shell: string | null = userInfo().shell): string {
-  return shell && isAbsolute(shell) && /^(bash|zsh)$/.test(basename(shell)) ? shell : '/bin/bash'
+/** ⚠️ bash and zsh take the same script; any other shell: bash, unless the caller's script runs in it too (`also`) */
+export function loginShell(shell: string | null = userInfo().shell, also: readonly string[] = []): string {
+  return shell && isAbsolute(shell) && ['bash', 'zsh', ...also].includes(basename(shell)) ? shell : '/bin/bash'
 }
 
 /** ★ The arguments of `claude`. ⚠️⚠️ `--` right before the text: `--mcp-config` takes every word after it (measured) */

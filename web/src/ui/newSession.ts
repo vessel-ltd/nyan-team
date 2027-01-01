@@ -48,6 +48,33 @@ export function firstTool(tools: readonly ToolChoice[]): ToolChoice | undefined 
   return tools.find((x) => x.accounts.length > 0) ?? tools[0]
 }
 
+/** ★ Whether the dialog offers to start this tool first. `note` = it is not running; the PC says whether it can (`codex-launch`) */
+export function canLaunch(choice: ToolChoice | undefined, features: readonly AgentFeature[]): boolean {
+  return choice?.tool === 'codex' && choice.note !== undefined && features.includes('codex-launch')
+}
+
+/** ★ How long the dialog waits for Codex in all. ⚠️ Long: the first start ever copies about 500 MB on the PC */
+const LAUNCH_GIVE_UP_MS = 60_000
+
+/** ★ Have the PC start Codex (asked **once**), then read the choices until it is up. Throws what to show when it is not */
+export async function launchAndWait(
+  pc: Pick<Transport, 'launchCodex' | 'startOptions'>,
+  now: () => number = Date.now,
+  pause = (): Promise<void> => new Promise((r) => setTimeout(r, 1000)),
+): Promise<ToolChoice[]> {
+  const until = now() + LAUNCH_GIVE_UP_MS
+  let list = startTools(await pc.launchCodex())
+  const codex = (): ToolChoice | undefined => list.find((x) => x.tool === 'codex')
+  while (codex()?.starting && now() < until) {
+    await pause()
+    // ⚠️ A read that fails is not the end of it: a phone loses its connection for a moment, and Codex still comes up
+    list = await pc.startOptions().then(startTools, () => list)
+  }
+  const c = codex()
+  if (c?.note === undefined) return list
+  throw new Error(c.starting ? t('Codex の起動に時間がかかっています。少し待ってから、もう一度押してください。', 'Codex is taking long to start. Wait a little, then press again.') : c.note)
+}
+
 /** Why no folder can be picked: what the PC says, else how a folder gets here */
 export function noFolderText(choice: ToolChoice): string {
   if (choice.note) return choice.note

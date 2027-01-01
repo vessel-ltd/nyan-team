@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { StartAccount } from '../../../shared/types.ts'
 import type { Transport } from '../transport/index.ts'
-import { firstAccount, firstTool, noFolderText, startHosts, startNote, startTextProblem, startTools } from './newSession.ts'
+import { canLaunch, firstAccount, firstTool, launchAndWait, noFolderText, startHosts, startNote, startTextProblem, startTools } from './newSession.ts'
 
 const tr = (id: string): Transport => ({ endpoint: { id } }) as unknown as Transport
 
@@ -47,6 +47,43 @@ test('★ nothing to pick: what the PC says comes first; each tool has its own w
   assert.match(noFolderText({ tool: 'claude', accounts: [] }), /claude/)
   assert.doesNotMatch(startNote('codex'), /claude/)
   assert.match(startNote('claude'), /claude agents/)
+})
+
+test('★★ canLaunch: only a Codex that is not running, on a PC that can start it (an older agent answers 404)', () => {
+  const stopped = { tool: 'codex' as const, accounts: [], note: 'not running' }
+  assert.equal(canLaunch(stopped, ['start-session', 'codex-launch']), true)
+  assert.equal(canLaunch(stopped, ['start-session']), false)
+  assert.equal(canLaunch({ tool: 'codex', accounts: [] }, ['codex-launch']), false, 'running, without a trusted folder')
+  assert.equal(canLaunch({ ...stopped, tool: 'claude' }, ['codex-launch']), false)
+  assert.equal(canLaunch(undefined, ['codex-launch']), false)
+})
+
+test('★★★ launchAndWait: the start is asked once, then only read, until no home is coming up; the PC\'s reason is shown', async () => {
+  const codex = (over: object) => ({ tools: [{ tool: 'codex' as const, accounts: [], ...over }] })
+  const pc = (answers: ReturnType<typeof codex>[]) => {
+    const calls: string[] = []
+    const next = (name: string) => async () => (calls.push(name), answers.length > 1 ? answers.shift()! : answers[0]!)
+    return { calls, pc: { launchCodex: next('launch'), startOptions: next('read') } }
+  }
+  const none = async () => undefined
+  const coming = codex({ note: 'not running', starting: true })
+  // The second home follows the first: its folders are waited for too
+  const two = pc([coming, coming, codex({ starting: true }), codex({})])
+  assert.deepEqual(await launchAndWait(two.pc, () => 0, none), codex({}).tools)
+  assert.deepEqual(two.calls, ['launch', 'read', 'read', 'read'])
+  // The phone was offline for one read
+  const blip = pc([coming, codex({})])
+  let reads = 0
+  const flaky = { ...blip.pc, startOptions: async () => (reads++ === 0 ? Promise.reject(new Error('offline')) : blip.pc.startOptions()) }
+  assert.deepEqual(await launchAndWait(flaky, () => 0, none), codex({}).tools)
+  await assert.rejects(launchAndWait(pc([coming, codex({ note: 'codex was not found' })]).pc, () => 0, none), /codex was not found/)
+  let clock = 0
+  const slow = async () => void (clock += 5_000)
+  await assert.rejects(launchAndWait(pc([coming]).pc, () => clock, slow), (e: Error) => !/not running/.test(e.message))
+  assert.equal(clock, 60_000)
+  // Gave up on one home: what is up can be used
+  clock = 0
+  assert.equal((await launchAndWait(pc([coming, codex({ starting: true })]).pc, () => clock, slow)).length, 1)
 })
 
 test('★★ NewSession: another tool or PC never keeps the folder picked before', () => {

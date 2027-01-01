@@ -266,6 +266,10 @@ export class AgentTransport implements Transport {
     return this.get<StartOptions>('/start')
   }
 
+  launchCodex(): Promise<StartOptions> {
+    return this.#call<StartOptions>('POST', '/start/codex')
+  }
+
   startSession(body: { tool: StartTool; account: string; folder: string; text: string }): Promise<StartResult> {
     // ★ Longer than the PC takes at most: "timed out" for one that started invites a second one
     return this.#call<StartResult>('POST', '/start', { ...body }, START_WAIT_MS)

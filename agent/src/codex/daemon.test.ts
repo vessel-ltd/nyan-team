@@ -1112,6 +1112,22 @@ test('a refused initialize does not leave a half-open line, and is retried with 
   await line.done
 })
 
+test('★★ lookNow: the wait after a failure ends at once (Codex was just started from the phone)', async () => {
+  const w = world()
+  w.daemon.initializeError = true
+  // A wait that only its signal ends, as a minute's would be here
+  const deps: DaemonDeps = { ...w.deps, sleep: (_ms, signal) => new Promise((r) => (signal.aborted ? r() : signal.addEventListener('abort', () => r(), { once: true }))) }
+  const line = start({ ...w, deps })
+  await until(() => line.health().state === 'failed', 'the first try fails')
+  w.daemon.initializeError = false
+  line.lookNow()
+  await until(() => line.health().state === 'connected', 'the next try')
+  w.daemon.drop()
+  await until(() => line.health().state === 'failed', 'dropped')
+  line.stop()
+  await line.done
+})
+
 test('the snapshot follows cursors but not forever', async () => {
   const w = world()
   for (let i = 0; i < 7; i++) w.daemon.threads.set(`t${i}`, thread(`t${i}`, { updatedAt: 1000 + i }))

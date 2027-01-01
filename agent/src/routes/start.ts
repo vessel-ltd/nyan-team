@@ -13,7 +13,7 @@ import { failureMessage, validateText } from '../claude/inbox.ts'
 import { commandMessage, dismissDialog, scanPanes, serializeBySession, type DismissFailure } from '../claude/keys.ts'
 import { aliveProcStartFreshSync, sameProcStart } from '../claude/sessionIndex.ts'
 import { startAccounts, startSession, startUnavailable, startUnsupported, type StartFailure, type StartUnavailable } from '../claude/start.ts'
-import { codexStart, codexStartable, codexStartAccounts } from '../codex/run.ts'
+import { codexLaunch, codexStart, codexStartable, codexStartAccounts } from '../codex/run.ts'
 import { config } from '../config.ts'
 import { broadcast } from '../events.ts'
 import { hasPendingForSession } from '../permission.ts'
@@ -65,6 +65,13 @@ async function ready(tool?: 'claude'): Promise<void> {
   if (why) throw new HttpError(why === 'off' ? 403 : 409, UNAVAILABLE[why]())
 }
 
+const codexNote = (failed: 'failed' | 'no-codex' | undefined): string =>
+  failed === 'no-codex'
+    ? t('この PC で codex が見つかりません。', 'codex was not found on this PC.')
+    : failed
+      ? t('Codex を起動できませんでした。PC で codex を開けるか確かめてください。', 'Could not start Codex. Check on the PC that codex opens.')
+      : NOT_RUNNING()
+
 export async function startOptions(): Promise<StartOptions> {
   await ready()
   const [claude, codex] = await Promise.all([
@@ -74,9 +81,21 @@ export async function startOptions(): Promise<StartOptions> {
   return {
     tools: [
       ...(claude ? [{ tool: 'claude' as const, accounts: claude }] : []),
-      ...(codex ? [{ tool: 'codex' as const, accounts: codex.accounts, ...(codex.running ? {} : { note: NOT_RUNNING() }) }] : []),
+      ...(codex ? [{ tool: 'codex' as const, accounts: codex.accounts, ...(codex.running ? {} : { note: codexNote(codex.failed) }), ...(codex.starting ? { starting: true as const } : {}) }] : []),
     ],
   }
+}
+
+/**
+ * ★ Start the Codex that is not running on this PC (`codex/launch.ts`). ⚠️ Takes no body: what runs is fixed.
+ * Answers at once; the phone then reads `GET /start` until `starting` is gone.
+ */
+export async function startCodexRoute(ctx: Ctx): Promise<StartOptions> {
+  await ready()
+  const res = await codexLaunch()
+  console.log(`[start] codex server: ${res} by=${actorOf(ctx.identity)}`)
+  if (res === 'unsupported') throw new HttpError(409, NOT_RUNNING())
+  return startOptions()
 }
 
 /** ⚠️ One at a time: a double tap, or two phones, must not start two */

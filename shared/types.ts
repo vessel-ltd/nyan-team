@@ -385,6 +385,8 @@ export type AgentFeature =
   | 'codex-exit'
   /** ★ `exit` for any open Codex conversation, also one opened on the PC. ⚠️ An agent without it refuses those (400) */
   | 'codex-exit-any'
+  /** ★ `POST /start/codex`: a Codex that is not running can be started from the New session dialog (2027-01-01) */
+  | 'codex-launch'
   /** ★ `GET /usage`: each account's plan limits (5-hour / weekly windows), Claude and Codex (2026-11-17) */
   | 'usage'
   /** ★ `GET /usage/history` (usage history kept on the PC / 2026-11-27) */
@@ -1510,8 +1512,11 @@ export interface StartAccount {
 }
 export type StartTool = 'claude' | 'codex'
 export interface StartOptions {
-  /** `note`: why it cannot be picked from right now (Codex is not running) */
-  tools: { tool: StartTool; accounts: StartAccount[]; note?: string }[]
+  /**
+   * `note`: why it cannot be picked from right now (Codex is not running, or did not start).
+   * `starting`: it is coming up after `POST /start/codex`; read again
+   */
+  tools: { tool: StartTool; accounts: StartAccount[]; note?: string; starting?: true }[]
 }
 export interface StartResult {
   ok: true

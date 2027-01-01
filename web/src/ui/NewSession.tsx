@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import type { StartAccount, StartOptions, StartTool } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
-import { firstAccount, firstTool, folderLabel, noFolderText, startNote, startTextProblem, startTools, toolName, type StartHost } from './newSession.ts'
+import { canLaunch, firstAccount, firstTool, folderLabel, launchAndWait, noFolderText, startNote, startTextProblem, startTools, toolName, type StartHost } from './newSession.ts'
 
 export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[]; onCancel: () => void; onStarted: (host: StartHost, sessionId: string | undefined) => void }) {
   const [hostId, setHostId] = useState(hosts[0]?.endpointId)
@@ -15,6 +15,7 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
   const [folder, setFolder] = useState<string>()
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [launching, setLaunching] = useState(false)
   const [error, setError] = useState<string>()
   /** Goes up at every choice of a PC: with the PC alone, choosing the same one again cleared the lists and never asked for them */
   const [ask, setAsk] = useState(0)
@@ -74,6 +75,20 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
       setBusy(false)
     }
   }
+  /** ⚠️ The PC cannot be changed meanwhile (`launching`): the answer is this PC's */
+  const launch = async (): Promise<void> => {
+    if (!host || !tool || launching) return
+    setLaunching(true)
+    setError(undefined)
+    try {
+      const list = await launchAndWait(host.transport)
+      setTools(list)
+      pickTool(list.find((x) => x.tool === tool))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+    setLaunching(false)
+  }
   const title = t('新しいセッション', 'New session')
   return (
     // ⚠️ A tap outside closes it only while nothing is written (and not while starting: it would go on unseen)
@@ -83,7 +98,7 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
         {hosts.length > 1 || !host ? (
           <label>
             <span>PC</span>
-            <select value={hostId} disabled={busy} onChange={(e) => pickHost(e.currentTarget.value)}>
+            <select value={hostId} disabled={busy || launching} onChange={(e) => pickHost(e.currentTarget.value)}>
               {!host ? <option value={hostId}>{t('（いま繋がっていません）', '(not connected now)')}</option> : null}
               {hosts.map((h) => (
                 <option key={h.endpointId} value={h.endpointId}>
@@ -96,7 +111,7 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
         {tools && tools.length > 1 ? (
           <label>
             <span>{t('ツール', 'Tool')}</span>
-            <select value={tool} disabled={busy} onChange={(e) => pickTool(tools.find((x) => x.tool === e.currentTarget.value))}>
+            <select value={tool} disabled={busy || launching} onChange={(e) => pickTool(tools.find((x) => x.tool === e.currentTarget.value))}>
               {tools.map((x) => (
                 <option key={x.tool} value={x.tool}>
                   {toolName(x.tool)}
@@ -106,7 +121,16 @@ export function NewSession({ hosts, onCancel, onStarted }: { hosts: StartHost[];
           </label>
         ) : null}
         {tools === undefined && !error ? <p class="confirmnote">{t('読み込み中…', 'Loading…')}</p> : null}
-        {choice?.accounts.length === 0 ? <p class="confirmnote">{noFolderText(choice)}</p> : null}
+        {canLaunch(choice, host?.features ?? []) ? (
+          <>
+            <p class="confirmnote">{t('この PC の Codex は止まっています。ここから起動できます（10秒ほど）。', 'Codex is not running on this PC. You can start it from here (about 10 seconds).')}</p>
+            <button class="plain wide" disabled={launching} onClick={() => void launch()}>
+              {launching ? t('Codex を起動しています…', 'Starting Codex…') : t('Codex を起動する', 'Start Codex')}
+            </button>
+          </>
+        ) : choice?.accounts.length === 0 ? (
+          <p class="confirmnote">{noFolderText(choice)}</p>
+        ) : null}
         {accounts && chosen ? (
           <>
             <label>

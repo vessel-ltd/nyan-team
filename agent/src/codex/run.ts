@@ -24,6 +24,7 @@ import { CodexNotifier } from './notify.ts'
 import { connectWsUds } from './wsUds.ts'
 import { t } from '../../../shared/i18n.ts'
 import { CODEX_START_MARK } from './marks.ts'
+import { canLaunchCodex, launchCodex, type LaunchResult } from './launch.ts'
 import { StartedThreads } from './started.ts'
 import { shellPath } from '../claude/background.ts'
 import { listedFolder, MAX_FOLDERS, type Folder, type StartFailure } from '../claude/start.ts'
@@ -139,6 +140,14 @@ let logs = new CodexLogs()
 /** ★ The conversations started from the phone, and the home behind each line (`codexStart`) */
 let started = new StartedThreads()
 const homeOf = new WeakMap<CodexDaemonLine, string>()
+let launch: (homeDir: string) => Promise<LaunchResult> = launchCodex
+let canLaunch: () => boolean = canLaunchCodex
+/** ★ The last start from the phone, per home. `result`: how the command ended, at `at` */
+interface Launch {
+  at: number
+  result: LaunchResult | undefined
+}
+const launches = new Map<string, Launch>()
 
 export interface StartCodexOptions {
   machine: string
@@ -158,6 +167,9 @@ export interface StartCodexOptions {
   cardsChanged?: () => void
   /** ★ Injected in tests */
   deps?: DaemonDeps
+  /** ★ Injected in tests (`launch.ts`) */
+  launch?: (homeDir: string) => Promise<LaunchResult>
+  canLaunch?: () => boolean
   /** ★ A row's status moved (row id, new status): teams clear a grant-time wait on its first real transition */
   onRowStatus?: (sessionId: string, to: string) => void
   /** ★ How many closed threads per home are listed as history (the config's `maxSessionsPerAccount`, as for Claude) */
@@ -192,6 +204,8 @@ export function startCodex(cfg: CodexConfig | undefined, opts: StartCodexOptions
   opts.hooks?.log?.(`${CODEX_START_MARK}${homes.length} name=${cfg?.clientName ?? DEFAULT_CLIENT_NAME}`)
   enabled = homes.length > 0
   const deps = opts.deps ?? realDeps
+  launch = opts.launch ?? launchCodex
+  canLaunch = opts.canLaunch ?? canLaunchCodex
   // ⚠️ A new one: what it remembers is of this run's state directory
   started = new StartedThreads()
   const mine = started
@@ -509,17 +523,72 @@ async function codexFolders(line: CodexDaemonLine): Promise<Folder[] | undefined
     .slice(0, MAX_FOLDERS)
 }
 
-/** ★ What can be picked. `undefined`: no Codex on this PC / `running: false`: nobody opened it since the PC started */
-export async function codexStartAccounts(): Promise<{ accounts: StartAccount[]; running: boolean } | undefined> {
+/**
+ * ★ What can be picked. `undefined`: no Codex on this PC / `running: false`: nobody opened it since the PC started.
+ * `starting`: one is coming up (`codexLaunch`), so more may follow / `failed`: why none came up.
+ */
+export async function codexStartAccounts(): Promise<{ accounts: StartAccount[]; running: boolean; starting: boolean; failed?: 'failed' | 'no-codex' } | undefined> {
   const all = await startLines()
   if (all.length === 0) return undefined
+  const states = all.map(({ line }) => launchState(line))
+  const failed = (['failed', 'no-codex'] as const).find((f) => states.includes(f))
   const read = await Promise.all(all.map(async ({ line, account }) => ({ account, folders: await codexFolders(line) })))
   return {
     running: read.some((r) => r.folders !== undefined),
+    starting: states.includes('starting'),
+    ...(failed ? { failed } : {}),
     accounts: read.flatMap(({ account, folders }) =>
       folders && folders.length > 0 ? [{ account, folders: folders.map(({ dir: _dir, ...f }) => f) }] : [],
     ),
   }
+}
+
+/** Whether the phone can have a stopped Codex started here (the mark `codex-launch`) */
+export async function codexLaunchable(): Promise<boolean> {
+  return canLaunch() && (await codexStartable())
+}
+
+/** After the start succeeded, we are connected within about `SETTLE_MS` + `POLL_MS`; not by then ⇒ it did not work */
+const CONNECT_MS = 20_000
+/** How long a failure is told (the phone reads it right away) */
+const TELL_FAILURE_MS = 60_000
+
+/** Where the last start of this home's Codex is. `undefined`: none, or over */
+function launchState(line: CodexDaemonLine, now = Date.now()): 'starting' | Exclude<LaunchResult, 'ok'> | undefined {
+  const dir = homeOf.get(line)!
+  // ★ Up: that start is over (if this Codex ends soon after, the next press is a new one)
+  if (line.health().state === 'connected') launches.delete(dir)
+  const last = launches.get(dir)
+  if (!last) return undefined
+  if (last.result === undefined) return 'starting'
+  if (last.result === 'ok' && now - last.at < CONNECT_MS) return 'starting'
+  return now - last.at < TELL_FAILURE_MS ? (last.result === 'ok' ? 'failed' : last.result) : undefined
+}
+
+/**
+ * ★ Start the Codex that is not running. ⚠️ Does not wait for it: a phone on the relay has one line, and its other requests
+ * wait behind this one (codex review). How it goes is in `codexStartAccounts`, which the phone reads again.
+ */
+export async function codexLaunch(): Promise<'ok' | 'starting' | 'unsupported' | 'no-codex'> {
+  // ⚠️⚠️ Here too, not only in what the phone shows: inside our own cgroup the next update of nyan would end it (codex review)
+  if (!canLaunch()) return 'unsupported'
+  const all = (await startLines()).map((l) => l.line)
+  if (all.length === 0) return 'no-codex'
+  if (all.some((l) => l.health().state === 'connected')) return 'ok'
+  for (const line of all) {
+    // ⚠️ One press, one start: a second press (or phone) meanwhile joins it
+    if (launchState(line) === 'starting') continue
+    const dir = homeOf.get(line)!
+    const mine: Launch = { at: Date.now(), result: undefined }
+    launches.set(dir, mine)
+    void launch(dir)
+      .catch(() => 'failed' as const)
+      .then((result) => {
+        Object.assign(mine, { at: Date.now(), result })
+        if (result === 'ok') line.lookNow()
+      })
+  }
+  return 'starting'
 }
 
 /** ⚠️ With the daemon's two deadlines (`daemon.ts`) and the wait for the row, under the phone's `START_WAIT_MS` */

@@ -186,6 +186,8 @@ export interface Transport {
   dismissDialog(sessionId: string): Promise<{ ok: true; at: string }>
   /** ★ What a new session can be started with on this PC (`start-session`) */
   startOptions(): Promise<StartOptions>
+  /** ★ Start the Codex that is not running on this PC (`codex-launch`); answers at once, `starting` while it comes up. ⚠️ No body */
+  launchCodex(): Promise<StartOptions>
   /** ★ Start one. ⚠️ `folder` is an id from `startOptions`, never a path */
   startSession(body: { tool: StartTool; account: string; folder: string; text: string }): Promise<StartResult>
   /**

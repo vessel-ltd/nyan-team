@@ -4,7 +4,8 @@
 // thread book current from notifications, and reconnect when the line drops.
 //
 // The rules (each one measured or read in the 0.169.0 source; see docs/CODEX.md):
-//  1. ⚠️⚠️ **Never start the daemon.** No socket ⇒ wait. The user's `codex` starts it.
+//  1. ⚠️⚠️ **Never start the daemon from here.** No socket ⇒ wait. The user's `codex` starts it, or their press on the
+//     phone (`launch.ts`).
 //  2. ⚠️⚠️ **Never initialize a daemon whose socket is younger than `SETTLE_MS`.** The first originating client to
 //     initialize a fresh daemon becomes its process-wide `originator`; if that is us, the user's TUI threads are no
 //     longer first-party. Measured: at 0s we always won that race (bad), at ≥1s the TUI always did.
@@ -309,6 +310,8 @@ export interface CodexDaemonLine {
   /** Row id → the thread's rollout path (stays on the agent; the context chip reads its tail) */
   rolloutPaths(): Map<string, string>
   health(): DaemonHealth
+  /** ★ Look for the daemon now: the wait before the next try can be a minute after failures (one was just started) */
+  lookNow(): void
   stop(): void
   /** Resolves when the loop has ended (after `stop`) */
   readonly done: Promise<void>
@@ -834,9 +837,16 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
     return conn.closed
   }
 
+  /** ★ The loop's wait for the next try, ended early by `lookNow` and `stop` */
+  let waiting = new AbortController()
+  abort.signal.addEventListener('abort', () => waiting.abort(), { once: true })
+
   async function loop(): Promise<void> {
     let step = 0
-    const sleep = (ms: number): Promise<void> => deps.sleep(ms, abort.signal)
+    const sleep = (ms: number): Promise<void> => {
+      waiting = new AbortController()
+      return deps.sleep(ms, waiting.signal)
+    }
     while (!abort.signal.aborted) {
       const look = await deps.look(home.socketPath)
       if (abort.signal.aborted) break
@@ -1127,6 +1137,7 @@ export function startCodexDaemonLine(opts: DaemonOptions): CodexDaemonLine {
     },
     rows: () => book.rows(rowsCtx),
     rolloutPaths: () => book.rolloutPaths(rowsCtx),
+    lookNow: () => waiting.abort(),
     health: () => {
       const d = book.diagnostics()
       return {

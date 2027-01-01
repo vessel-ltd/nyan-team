@@ -9,7 +9,7 @@ import { devMode } from '../auth.ts'
 import { discoverConfigDirs } from '../claude/configDirs.ts'
 import { describeAccounts } from '../claude/sessions.ts'
 import { machineName } from '../machine.ts'
-import { codexEnabled, codexHealth } from '../codex/run.ts'
+import { codexEnabled, codexHealth, codexLaunchable } from '../codex/run.ts'
 import { peerPlan } from '../teamPeer.ts'
 import { startBlocked } from './start.ts'
 
@@ -55,6 +55,7 @@ export const AGENT_FEATURES: AgentFeature[] = [
 export async function health(): Promise<AgentHealth> {
   const cfg = config()
   const dirs = await discoverConfigDirs(cfg.configDirs)
+  const starts = (await startBlocked()) === undefined
   return {
     machine: machineName(),
     agentVersion: agentVersion(),
@@ -68,7 +69,9 @@ export async function health(): Promise<AgentHealth> {
       ...AGENT_FEATURES,
       ...(codexEnabled() ? (['codex-sessions', 'codex-log-follow', 'codex-send', 'codex-auto-approve', 'codex-interrupt', 'codex-compact', 'codex-exit', 'codex-exit-any'] as const) : []),
       // ★ `GET` / `POST /start`: only while it is on in config.json and this PC can do it (`claude/start.ts`)
-      ...((await startBlocked()) === undefined ? (['start-session'] as const) : []),
+      ...(starts ? (['start-session'] as const) : []),
+      // ★ `POST /start/codex`
+      ...(starts && (await codexLaunchable()) ? (['codex-launch'] as const) : []),
       'agy-log-follow',
       'agy-send',
       'agy-interrupt',

@@ -7,18 +7,21 @@ import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import type { Identity } from '../auth.ts'
 import { folderId } from '../claude/start.ts'
+import type { StartOptions } from '../../../shared/types.ts'
 import { loadConfig } from '../config.ts'
 import { HttpError, type Ctx } from '../router.ts'
 import { health } from '../routes/health.ts'
 import { codexCommand } from '../routes/command.ts'
-import { startOptions, startRoute } from '../routes/start.ts'
+import { startCodexRoute, startOptions, startRoute } from '../routes/start.ts'
 import type { DaemonDeps } from './daemon.ts'
+import type { runClaude } from '../claude/background.ts'
+import { launchCodex, type LaunchResult } from './launch.ts'
 import { codexResumeCommand, codexRows, startCodex, stopCodex } from './run.ts'
 
 const ID = '01a2cc99-d2c7-7690-a751-fc8913218d1e'
 const SECRET = 'the plan nobody may read'
 
-async function world(t: TestContext, opts: { enabled?: boolean; daemon?: boolean; home?: boolean } = {}) {
+async function world(t: TestContext, opts: { enabled?: boolean; daemon?: boolean; home?: boolean; launch?: (up: () => void) => Promise<LaunchResult>; canLaunch?: boolean } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'nyan-codexstart-'))
   const keep = ['NYAN_REMOTE_STATE_DIR', 'NYAN_REMOTE_CLAUDE_BIN'].map((k) => [k, process.env[k]] as const)
   process.env['NYAN_REMOTE_STATE_DIR'] = join(base, 'state')
@@ -38,8 +41,10 @@ async function world(t: TestContext, opts: { enabled?: boolean; daemon?: boolean
     [join(base, 'other')]: { trust_level: 'untrusted' },
     [join(base, 'gone')]: { trust_level: 'trusted' },
   }
+  let up = opts.daemon !== false
+  const launched: string[] = []
   const deps: DaemonDeps = {
-    look: async () => (opts.daemon === false ? { type: 'absent' } : { type: 'present', ageMs: 60_000, key: 'a' }),
+    look: async () => (!up ? { type: 'absent' } : { type: 'present', ageMs: 60_000, key: 'a' }),
     connect: async (_p, onMessage) => {
       lines.push(onMessage)
       let end: () => void = () => undefined
@@ -78,10 +83,12 @@ async function world(t: TestContext, opts: { enabled?: boolean; daemon?: boolean
     random: () => 0,
   }
   const run = async (): Promise<void> => {
-    const up: string[] = []
-    startCodex(undefined, { machine: 'pc-a', version: '1', deps, home: base, env: {}, hooks: { log: (l) => up.push(l) } })
+    const said: string[] = []
+    startCodex(undefined, { machine: 'pc-a', version: '1', deps, home: base, env: {}, hooks: { log: (l) => said.push(l) },
+      canLaunch: () => opts.canLaunch ?? true,
+      launch: async (dir) => (launched.push(dir), (opts.launch ?? (async (on) => (on(), 'ok')))(() => (up = true))) })
     const want = opts.daemon === false ? 'no-daemon' : ': connected'
-    for (let i = 0; i < 2000 && !up.some((l) => l.endsWith(want)); i++) await new Promise((r) => setImmediate(r))
+    for (let i = 0; i < 2000 && !said.some((l) => l.endsWith(want)); i++) await new Promise((r) => setImmediate(r))
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
   }
   await run()
@@ -93,7 +100,7 @@ async function world(t: TestContext, opts: { enabled?: boolean; daemon?: boolean
     }
     rmSync(base, { recursive: true, force: true })
   })
-  return { base, asked, setting, run, folder: folderId(join(base, 'trusted')), file: join(base, 'state', 'codex-started.json') }
+  return { base, asked, launched, setting, run, folder: folderId(join(base, 'trusted')), file: join(base, 'state', 'codex-started.json') }
 }
 
 const post = (body: unknown): Ctx => {
@@ -101,6 +108,17 @@ const post = (body: unknown): Ctx => {
   return { req, res: {}, params: {}, url: new URL('http://127.0.0.1/start'), identity: { via: 'device', deviceId: 'abcdefghijkl' } as unknown as Identity } as unknown as Ctx
 }
 const status = async (p: Promise<unknown>): Promise<number> => p.then(() => 200, (e: unknown) => (e instanceof HttpError ? e.status : 599))
+
+const codexOf = (o: StartOptions) => o.tools.find((x) => x.tool === 'codex')
+/** The choices once nothing is coming up any more, read as the phone does */
+const settled = async (): Promise<StartOptions> => {
+  for (let i = 0; i < 500; i++) {
+    const o = await startOptions()
+    if (!codexOf(o)?.starting) return o
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  return assert.fail('still starting')
+}
 
 test('★★★ only trusted folders that exist are offered, without their path; no claude is needed', async (t) => {
   const w = await world(t)
@@ -167,6 +185,69 @@ test('★★ Codex not opened since the PC started: said in the list and when st
   const { tools } = await startOptions()
   assert.match(tools.find((x) => x.tool === 'codex')?.note ?? '', /codex/)
   assert.equal(await status(startRoute(post({ tool: 'codex', account: '.codex', folder: w.folder, text: 'hi' }))), 409)
+})
+
+test('★★★ Codex not running: started only by the press for it (never by looking at the choices), once for two presses; its folders are then offered', async (t) => {
+  // ⚠️ Takes a while, as the real one does (about 1.5 s): at once, a loaded PC had the second press come after it
+  const w = await world(t, { daemon: false, launch: (on) => new Promise((r) => setTimeout(() => (on(), r('ok')), 500)) })
+  await startOptions()
+  assert.ok((await health()).features?.includes('codex-launch'))
+  assert.deepEqual(w.launched, [], 'started without being asked')
+  for (const o of await Promise.all([startCodexRoute(post({})), startCodexRoute(post({}))])) assert.deepEqual([codexOf(o)?.starting, typeof codexOf(o)?.note], [true, 'string'])
+  const up = await settled()
+  assert.deepEqual([codexOf(up)?.note, codexOf(up)?.accounts[0]?.folders[0]?.id], [undefined, w.folder])
+  assert.deepEqual(w.launched, [join(w.base, '.codex')])
+  await startCodexRoute(post({}))
+  assert.equal(w.launched.length, 1, 'started again while it runs')
+})
+
+test('★★★ off on the PC: Codex is not started from the phone either, and the button is not offered', async (t) => {
+  const w = await world(t, { daemon: false, enabled: false })
+  assert.equal(await status(startCodexRoute(post({}))), 403)
+  assert.ok(!(await health()).features?.includes('codex-launch'))
+  assert.deepEqual(w.launched, [])
+})
+
+test('★★★ where it would end with the next update of nyan (no systemd scope): refused by the PC too, whatever the phone shows', async (t) => {
+  const w = await world(t, { daemon: false, canLaunch: false })
+  assert.ok(!(await health()).features?.includes('codex-launch'))
+  assert.equal(await status(startCodexRoute(post({}))), 409)
+  assert.deepEqual(w.launched, [])
+})
+
+test('★★ Codex that does not start: the reason is in the choices; while it is coming up, also after the command ended, a press starts nothing', async (t) => {
+  for (const [res, words] of [['no-codex', /not found|見つかりません/], ['failed', /Could not start|起動できません/]] as const) {
+    const w = await world(t, { daemon: false, launch: async () => res })
+    await startCodexRoute(post({}))
+    assert.match(codexOf(await settled())?.note ?? '', words)
+    // Pressed again: tried again
+    await startCodexRoute(post({}))
+    assert.equal(w.launched.length, 2)
+  }
+  // The command ended, the socket is not there yet
+  const w = await world(t, { daemon: false, launch: async () => 'ok' })
+  for (let i = 0; i < 3; i++) assert.equal(codexOf(await startCodexRoute(post({})))?.starting, true)
+  assert.equal(w.launched.length, 1, 'one press started it twice')
+  t.mock.method(Date, 'now', ((real) => () => real() + 21_000)(Date.now))
+  assert.match(codexOf(await startOptions())?.note ?? '', /Could not start|起動できません/)
+})
+
+test('★★★ launchCodex: Codex\'s own start command, by the person\'s own shell, without our variables; the home is never part of the script', async (t) => {
+  process.env['CLAUDE_CODE_TEST'] = '1'
+  t.after(() => delete process.env['CLAUDE_CODE_TEST'])
+  const runs: { cmd: readonly string[]; env: NodeJS.ProcessEnv }[] = []
+  const as = (code: number): typeof runClaude => async (cmd, o) => (runs.push({ cmd, env: o.env }), { ok: code === 0, code, timedOut: false, output: '' })
+  assert.equal(await launchCodex('/h/.codex', as(0), '/h', '/bin/zsh'), 'ok')
+  assert.equal(await launchCodex("/h/it's; x/.codex", as(127), '/h', '/usr/bin/fish'), 'no-codex')
+  assert.equal(await launchCodex('/h/.codex', as(1), '/h', '/bin/tcsh'), 'failed')
+  const end = 'codex app-server daemon start'
+  assert.deepEqual(runs.map((r) => [r.cmd.slice(-3), r.env['NYAN_CODEX_HOME']]), [
+    [['/bin/zsh', '-lic', `cd; exec env -u NYAN_CODEX_HOME -u CODEX_HOME ${end}`], undefined],
+    // ⚠️ fish too: codex may be on its PATH only
+    [['/usr/bin/fish', '-lic', `cd; exec env -u NYAN_CODEX_HOME CODEX_HOME="$NYAN_CODEX_HOME" ${end}`], "/h/it's; x/.codex"],
+    [['/bin/bash', '-lic', `cd; exec env -u NYAN_CODEX_HOME -u CODEX_HOME ${end}`], undefined],
+  ])
+  assert.ok(!Object.keys(runs[0]!.env).some((k) => /^(NYAN_REMOTE_|CLAUDE_CODE_)/.test(k)), 'the server would keep our variables for every Codex on this PC')
 })
 
 test('no Codex on this PC: not offered', async (t) => {

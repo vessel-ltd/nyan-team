@@ -97,9 +97,9 @@ export function outlivesUs(platform: NodeJS.Platform = process.platform): boolea
  *    and `${NOTHING}/exit` arrived as `/exit`, past the refusal of commands (measured 2026-12-30 / codex review).
  * ⚠️ `--description`: without it systemd logs the whole command line, and with it what the person wrote (§6.2).
  */
-export function ownScope(cmd: readonly string[]): string[] {
+export function ownScope(cmd: readonly string[], description = 'nyan-team: Claude Code'): string[] {
   if (!hasOwnScope()) return [...cmd]
-  return ['systemd-run', '--user', '--scope', '--quiet', '--collect', '--expand-environment=no', '--description=nyan-team: Claude Code', '--', ...cmd]
+  return ['systemd-run', '--user', '--scope', '--quiet', '--collect', '--expand-environment=no', `--description=${description}`, '--', ...cmd]
 }
 
 /**
