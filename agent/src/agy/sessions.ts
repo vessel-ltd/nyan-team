@@ -547,6 +547,8 @@ export interface AgyPane {
    * had the same pid (codex review: a reused pid would tie an old conversation's idle file to a new agy)
    */
   startedAt: number
+  /** ★ Started from the phone (`agy/start.ts`): it has no window on the PC. The id that start was given */
+  start?: string
 }
 
 /**
@@ -565,7 +567,8 @@ export async function agyPaneOf(pid: number, aliveProcStart: (pid: number) => st
   if (typeof actual !== 'string' || recStart === undefined || !sameProcStart(recStart, actual)) return 'unverified'
   const startedAt = rec.value.startedAt
   if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return 'broken'
-  return { socketPath, paste: rec.value.paste === true, screen: (rec.value as { screen?: unknown }).screen === true, startedAt }
+  const start = (rec.value as { start?: unknown }).start
+  return { socketPath, paste: rec.value.paste === true, screen: (rec.value as { screen?: unknown }).screen === true, startedAt, ...(typeof start === 'string' ? { start } : {}) }
 }
 
 /** Is this pid a running agy? undefined = cannot tell (then not shown as live) */
@@ -855,7 +858,7 @@ export function agyLocksOfAsync(pid: number, home: string = homedir(), timeoutMs
  * ★ Deps whose `locksOf` answers from probes made beforehand, all at once and without blocking (`agyLocksOfAsync`), for
  * every running agy that has a state file. Deps that bring their own `locksOf` (tests) are returned as they are.
  */
-export async function withLocksProbed(deps: AgyDeps): Promise<AgyDeps> {
+export async function withLocksProbed<D extends AgyDeps>(deps: D): Promise<D> {
   if (deps.locksOf) return deps
   const pids = new Set<number>(agyPidFiles(deps.dir).filter((p) => deps.isAgy(p)))
   for (const f of await readAgyFiles(deps.dir)) if (deps.isAgy(f.state.pid)) pids.add(f.state.pid)
@@ -1185,6 +1188,7 @@ export async function agyRows(machine: string, given: AgyDeps = defaultAgyDeps()
       }),
     )
     if (contested) rows[rows.length - 1] = { ...rows[rows.length - 1]!, agyShared: true }
+    if (typeof pane !== 'string' && pane.start !== undefined) rows[rows.length - 1] = { ...rows[rows.length - 1]!, background: true }
   }
   // forget titles of conversations no longer live (bounded)
   const keep = new Set(live.map((f) => f.state.conversationId))

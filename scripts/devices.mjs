@@ -171,9 +171,13 @@ for (const d of targets) {
   }
 }
 if (failed > 0) process.exit(1)
+// ⚠️⚠️ Only the relay route checks the registration: a phone on the Tailscale route is let in by its Tailscale login
+//    (`auth.ts`), so never say that revoking cuts it off there too
 console.log(
   t(
-    '\n⚠️ その端末は次の要求から繋がりません（もう一度使うには再ペアリング）',
-    '\n⚠️ That phone is refused from its next request (pair it again to use it)',
+    '\n⚠️ relay 経由では、その端末は次の要求から繋がりません（もう一度使うには再ペアリング）' +
+      '\n⚠️ Tailscale 経由（tailscale serve を使っている PC）では、失効しても繋がります。止めるには Tailscale の管理コンソールでその端末を削除してください',
+    '\n⚠️ Over the relay, that phone is refused from its next request (pair it again to use it)' +
+      '\n⚠️ Over Tailscale (a PC that uses tailscale serve), it can still connect. To stop it, remove the phone in the Tailscale admin console',
   ),
 )

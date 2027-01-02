@@ -34,7 +34,7 @@ import { isCodexSessionId, type CodexEndResult, type CodexSendResult } from '../
 import type { CodexRowEnd } from '../codex/run.ts'
 import { shortSessionId } from '../codex/ids.ts'
 import { codexCompact, codexEnd, codexLists } from '../codex/run.ts'
-import { AGY_SEND_REFUSAL, compactAgy } from '../agy/keys.ts'
+import { AGY_END_REFUSAL, AGY_SEND_REFUSAL, compactAgy, endAgy } from '../agy/keys.ts'
 import { AGY_PREFIX, conversationOf } from '../agy/sessions.ts'
 import { agyInTime } from './interrupt.ts'
 import { endBackground } from './start.ts'
@@ -177,12 +177,21 @@ async function endCodex(sessionId: string, end: EndCodex): Promise<CommandResult
 /**
  * ★★ A table command for an agy conversation (2026-11-22 / docs/AGY.md §12). `undefined` when the id is not an agy row.
  * Only `compact`, typed through its relay against the screen (`compactAgy`); ⚠️ an `agy-` id never reaches the Claude
- * route (same as `agyMessage` / `agyInterrupt`). `exit` is refused (not measured on agy).
+ * route (same as `agyMessage` / `agyInterrupt`).
+ * ★ `exit` ends the agy itself, with nothing typed (`endAgy` / 2027-01-02).
  */
-export async function agyCommand(sessionId: string, id: CommandId, compact: typeof compactAgy = compactAgy): Promise<CommandResult | undefined> {
+export async function agyCommand(sessionId: string, id: CommandId, compact: typeof compactAgy = compactAgy, end: typeof endAgy = endAgy): Promise<CommandResult | undefined> {
   if (!sessionId.startsWith(AGY_PREFIX)) return undefined
   const conv = conversationOf(sessionId)
   if (conv === undefined) throw new HttpError(404, t('この agy の会話は見つかりません。', 'This agy conversation was not found.'))
+  if (id === 'exit') {
+    const res = await agyInTime(end(conv))
+    console.log(`[agy] ${res.ok ? 'ended' : `not ended (${res.reason})`} conversation=${conv.slice(0, 8)}`)
+    if (!res.ok) throw new HttpError(...AGY_END_REFUSAL[res.reason ?? 'not-ended']())
+    const at = new Date().toISOString()
+    broadcast({ type: 'sessions-changed', at })
+    return { ok: true, at, id, attach: `agy --conversation=${conv}` }
+  }
   if (id !== 'compact') throw new HttpError(400, t('agy の会話では使えません。', 'Not available for agy conversations.'))
   // ★ Answered within the phone's 10 s (`agyInTime`; the compaction types nothing past its own deadline)
   const res = await agyInTime(compact(conv))
@@ -208,7 +217,7 @@ export async function sessionCommand(ctx: Ctx): Promise<CommandResult> {
   // ★ A Codex thread is compacted by its daemon; `undefined` = not a Codex row, so the Claude route follows
   const viaCodex = await codexCommand(sessionId, id)
   if (viaCodex) return viaCodex
-  // ★ An agy conversation: `/compact` typed through its relay; `undefined` = not an agy row
+  // ★ An agy conversation: `/compact` typed through its relay, or ended; `undefined` = not an agy row
   const viaAgy = await agyCommand(sessionId, id)
   if (viaAgy) return viaAgy
 

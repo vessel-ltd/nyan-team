@@ -1295,7 +1295,7 @@ export function Thread({
           )}
         </p>
       ) : null}
-      {showNoAnswerable && session?.background && !isCodex(session) && agentFeatures?.includes('dismiss-dialog') ? (
+      {showNoAnswerable && session?.background && !isCodex(session) && !isAgy(session) && agentFeatures?.includes('dismiss-dialog') ? (
         /* ★ A background session has no screen on the PC: say what can be done from here (2026-12-30 / `dismissDialog`) */
         <div class="notice warn">
           {t(
@@ -1306,6 +1306,14 @@ export function Thread({
             {dismissing ? t('閉じています…', 'Closing…') : t('断って閉じる', 'Deny and close')}
           </button>
         </div>
+      ) : showNoAnswerable && session?.background && isAgy(session) && session.sendRoute === 'keys' ? (
+        /* ★ An agy the phone started has no screen on the PC: what cannot be answered here is ended and gone on with there */
+        <p class="notice warn">
+          {t(
+            'この agy は承認か質問で止まっていますが、スマホに答えるカードが出ていません（数秒たっても出ないとき）。PC に窓が無いので、メニューの「セッションを終了する」で終えて、PC で続きを開いてください（開くコマンドが出ます）。',
+            'This agy is stopped on an approval or a question, and there is no card to answer it here (if none shows up in a few seconds). It has no window on the PC: end it with “End session” in the menu, then go on with it on the PC (the command is shown).',
+          )}
+        </p>
       ) : showNoAnswerable ? (
         <p class="notice warn">
           {/* ★ A Codex row: the causes are not Claude's (no hook; a restarted agent gets the cards back by joining again).
@@ -1316,7 +1324,17 @@ export function Thread({
             /* ★ agy (2026-11-20 / docs/AGY.md §9): cards come for an agy started through the relay, for a command or a
                file read. ⚠️ The agent's own mark decides the words (an older agent has no agy cards at all) */
             /* ★ A question (`ask_question` / docs/AGY.md §11): answered on the PC for now; stopping would skip it */
-            session?.waitingFor === 'input needed' ? (
+            session?.agyShared && session.background ? (
+              /* ★ The phone started it and the PC opened it too: what it asks can be in the one without a window (codex / agy review) */
+              <>
+                {t('agy が承認か質問で止まっています。', 'agy is stopped on an approval or a question. ')}
+                <strong>{t('この会話は2つの agy で開かれています', 'This conversation is open in two agys')}</strong>
+                {t(
+                  '（1つは PC に窓が無い agy です）。PC で開いた方を閉じると、ここから答えられます。',
+                  ' (one of them has no window on the PC). Close the one you opened on the PC, and you can answer here.',
+                )}
+              </>
+            ) : session?.waitingFor === 'input needed' ? (
               agentFeatures?.includes('agy-question-answer') ? (
                 /* ★ The phone answers questions (docs/AGY.md §13), but this one has no card: say which cases stay on the PC */
                 <>

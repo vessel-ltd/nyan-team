@@ -318,7 +318,7 @@ test('★ a Codex row\'s compact wording: no "draft is sent too", no "the summar
   assert.equal(commandUi('exit', claudeRow), COMMAND_UI.exit)
 })
 
-test('★ an agy row: compact only with the agent\'s agy-compact (clear needs agy-clear, exit never); its own wording, no draft note (2026-11-22)', () => {
+test('★ an agy row: compact only with the agent\'s agy-compact (clear needs agy-clear, exit agy-exit); its own wording, no draft note (2026-11-22)', () => {
   const agyRow = { ...codexRow, tool: 'agy' as const, sessionId: 'agy-2c5dbbb6-1916-4f9e-b55c-c2d286a3a63e', sendRoute: 'keys' as const }
   const agentNew: AgentFeature[] = [...ALL, 'agy-log-follow', 'agy-send', 'agy-compact']
   const f = actionFeatures(agyRow, agentNew)
@@ -333,6 +333,16 @@ test('★ an agy row: compact only with the agent\'s agy-compact (clear needs ag
   assert.notEqual(ui.body, COMMAND_UI.compact.body)
   assert.ok(/打ちかけ/.test(ui.body))
   assert.ok(/compact/.test(ui.sent))
+})
+
+test('★ an agy row: ended with the agent\'s agy-exit, never with Claude\'s mark; how to go on is told (2027-01-02)', () => {
+  const agyRow = { ...codexRow, tool: 'agy' as const, sessionId: 'agy-2c5dbbb6-1916-4f9e-b55c-c2d286a3a63e', sendRoute: 'keys' as const }
+  assert.equal(commandView(agyRow, 'exit', 'ready', actionFeatures(agyRow, [...ALL, 'agy-exit'])).show, true)
+  assert.equal(commandView(agyRow, 'exit', 'ready', actionFeatures(agyRow, ALL)).show, false, 'an older agent refuses it')
+  assert.notEqual(commandUi('exit', agyRow).body, COMMAND_UI.exit.body)
+  assert.equal(confirmNote('exit', agyRow), undefined)
+  assert.match(sentText('exit', agyRow, { attach: 'agy --conversation=ID' }), /agy --conversation=ID/)
+  assert.ok(!/undefined/.test(sentText('exit', agyRow, {})))
 })
 
 test('★ an agy row: clear with the agent\'s agy-clear (its own mark, not Claude\'s clear-input); its own wording (2026-11-22)', () => {

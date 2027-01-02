@@ -41,7 +41,10 @@ What each route relies on, so you can pick the one that fits your machine:
 - **The Tailscale route** (self-hosting with `tailscale serve`) trusts the identity headers that `tailscale serve`
   adds, and assumes **you are the only OS user on that PC**: anyone logged in to the same PC can reach
   `127.0.0.1:7777` and send those headers.
-  Planned: device keys on the Tailscale route too, which removes this assumption.
+  It also **does not check whether a phone is registered**: any device signed in to your tailnet with an allowed login
+  gets in, so revoking a phone (from another phone or with `nyan devices`) does not end its access on this route. To cut
+  off a lost phone, remove it in the Tailscale admin console; if the PC also uses a relay, revoke it as well.
+  Planned: device keys on the Tailscale route too, which removes both limitations.
 - **One person per PC, on every route.** Your hooks and the `nyan` commands send the hook token to the agent's local
   port (`127.0.0.1:7777` by default) without checking who is listening there. Another OS user on the same PC who takes
   that port while the agent is not running (a restart, an update, a crash) receives the token, and receives the approval

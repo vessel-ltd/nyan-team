@@ -687,3 +687,17 @@ test('★★ the list hidden (a menu): a past turn’s steps above the input box
   // a kind not known, wrapped right before its time: not read either
   assert.equal(readSubagentEntries([rule, '>', rule, '  ● Something new  Blocked ·', '  4s', rule, 'status one'].join('\n')), undefined)
 })
+
+test('★★★ agy 1.6.7: the key rows in lower case are the same keys; other words are still not read', () => {
+  const one = parseDialog('Question 1/1: Which fruit?\n> 1. Lime\n  2. Fig\n  3. Write-in...\n  ↑/↓ navigate · enter select · esc skip\n[model] random | main')
+  assert.deepEqual([one?.esc, [...(one?.hints ?? [])]], ['skip', ['↑/↓ Navigate', 'enter Select', 'esc Skip']])
+  const multi = parseDialog('Question 1/1: Which colors?\n> 1. [ ] Red\n  2. [ ] Blue\n  3. Write-in...\n  ↑/↓ navigate · space toggle · enter submit · esc skip')
+  assert.ok(multi?.hints.has('space Toggle') && multi.hints.has('enter Submit'))
+  assert.ok(parseDialog('Question 1/2: Size?\n> 1. S\n  2. L\n  3. Write-in...\n  ↑/↓ navigate · → next · enter select · esc skip')?.hints.has('→ Next'))
+  assert.equal(parseDialog('Question 1/1: Which fruit?\n> 1. Lime\n  ↑/↓ navigate · enter toggle · esc skip'), undefined)
+  // the command approval (taken from a real screen, the last rows the person's own status line)
+  const rule = '─'.repeat(200)
+  const card = `> Run it\nCommand\n${rule}\nRequesting permission for:\n   touch /tmp/x\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'touch'\n  3. Yes, and always allow for commands that start with 'touch' (Persist to settings.json)\n  4. No, cancel\n  ↑/↓ navigate · tab amend · ctrl+g edit/expand command\n[model] random | main | Run it | ctx 3% | high\n  ⏵⏵ accept edits | weekly 100% left | 5 hours 99% left`
+  assert.equal(ownApprovalShows(card, 'touch /tmp/x'), true)
+  assert.equal(ownApprovalShows(card, 'touch /tmp/y'), false)
+})

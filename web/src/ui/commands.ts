@@ -226,6 +226,24 @@ export function commandUi(id: ConfirmKind, session: Pick<SessionSummary, 'tool' 
       },
     }
   }
+  // ★ agy: its process is asked to end (docs/AGY.md §22)
+  if (id === 'exit' && session?.tool === 'agy') {
+    return {
+      label: base.label,
+      title: base.title,
+      get body() {
+        const what = t(
+          'この agy を終了します。記録は残り、続きは PC で開けます（コマンドは終了したあとに出ます）。⚠️ 応答中なら応答も止まり、実行中のコマンド・サブエージェント・待っている承認も終わります。',
+          'Ends this agy. Its record stays, and you can go on with it on the PC (the command is shown once it has ended). ⚠️ A response in progress stops, with the commands and subagents it is running and any approval it waits for.',
+        )
+        return session.background ? what : what + t('PC で開いている agy が閉じます（打ちかけの文は消えます）。', ' The agy open on the PC closes (a draft there is lost).')
+      },
+      ok: base.ok,
+      get sent() {
+        return t('終了しました', 'Ended')
+      },
+    }
+  }
   // ★ Its record stays in Codex, and it is refused while it works or waits
   if (id === 'exit' && isCodex(session)) {
     return {
@@ -362,8 +380,8 @@ export const NEEDS_FEATURE: Record<ConfirmKind, AgentFeature> = {
   'auto-approve': 'auto-approve',
 }
 
-/** ★ What an agy row may run, by the agent's mark (`exit` never: not measured on agy) */
-const AGY_MARKS: Partial<Record<KeyedConfirmKind, AgentFeature>> = { compact: 'agy-compact', clear: 'agy-clear' }
+/** ★ What an agy row may run, by the agent's mark */
+const AGY_MARKS: Partial<Record<KeyedConfirmKind, AgentFeature>> = { compact: 'agy-compact', clear: 'agy-clear', exit: 'agy-exit' }
 
 /** ★ What to say once it was taken */
 export function sentText(id: ConfirmKind, session: Pick<SessionSummary, 'tool' | 'background'> | undefined, res: Pick<CommandResult, 'window' | 'attach'> | undefined): string {
@@ -374,6 +392,10 @@ export function sentText(id: ConfirmKind, session: Pick<SessionSummary, 'tool' |
       `終了しました。PC の Codex の画面が開いていれば、U キーで続けられます。${how ? `開いていなければ、PC で ${how} を実行してください。` : ''}`,
       `Ended. If its Codex screen is open on the PC, press U there to go on with it.${how ? ` If not, run ${how} on the PC.` : ''}`,
     )
+  }
+  // ★ agy: how to go on with it on the PC
+  if (id === 'exit' && session?.tool === 'agy' && res?.attach) {
+    return t(`終了しました。PC で続けるには、そのフォルダで ${res.attach} を実行してください。`, `Ended. To go on with it on the PC, run ${res.attach} in that folder.`)
   }
   return commandUi(id, session).sent
 }

@@ -205,7 +205,7 @@ test('★★★ /health actually returns the feature flags (checking only the co
   // ★ plus the agy mark, always on (2026-11-19 / docs/AGY.md); Codex's only while Codex support is on (off here)
   // ★ `start-session` depends on this PC (systemd, claude): turned off here, its own tests are in startRoute.test.ts
   // ★ and `team-peer`: the default config uses our relay, and teams across PCs need no Plus since 2026-12-06
-  assert.deepEqual(h.features, [...AGENT_FEATURES, 'agy-log-follow', 'agy-send', 'agy-interrupt', 'agy-question', 'agy-question-answer', 'agy-child-approve', 'agy-compact', 'agy-clear', 'agy-files', 'agy-approve', 'agy-auto-approve', 'team-peer', 'team-peer-create'], '/health does not return the flags (no buttons appear)')
+  assert.deepEqual(h.features, [...AGENT_FEATURES, 'agy-log-follow', 'agy-send', 'agy-interrupt', 'agy-question', 'agy-question-answer', 'agy-child-approve', 'agy-compact', 'agy-clear', 'agy-exit', 'agy-files', 'agy-approve', 'agy-auto-approve', 'team-peer', 'team-peer-create'], '/health does not return the flags (no buttons appear)')
   assert.ok((h.features?.length ?? 0) > 0, 'flags are empty (the trap where 0 items is still green)')
 })
 
@@ -411,7 +411,12 @@ test('★★ an agy row’s table command: only compact, through `compactAgy`; n
   assert.equal(await agyCommand('d0c5a2b1-0000-4000-8000-000000000000', 'compact', ok), undefined, 'not an agy row: the Claude route follows')
   assert.deepEqual(await agyCommand(id, 'compact', ok).then((r) => r && { ok: r.ok, id: r.id }), { ok: true, id: 'compact' })
   assert.deepEqual(asked, ['2c5dbbb6-1916-4f9e-b55c-c2d286a3a63e'])
-  await assert.rejects(agyCommand(id, 'exit', ok), (e: { status?: number }) => e.status === 400)
+  // ★ `exit` ends the agy itself: nothing is typed, and how to go on with it is told
+  const ended: string[] = []
+  const end = async (conv: string) => (ended.push(conv), { ok: true })
+  assert.equal((await agyCommand(id, 'exit', ok, end))?.attach, 'agy --conversation=2c5dbbb6-1916-4f9e-b55c-c2d286a3a63e')
+  assert.deepEqual([asked.length, ended], [1, ['2c5dbbb6-1916-4f9e-b55c-c2d286a3a63e']])
+  await assert.rejects(agyCommand(id, 'exit', ok, async () => ({ ok: false, reason: 'shared' as const })), (e: { status?: number }) => e.status === 409)
   const draft = async () => ({ ok: false, reason: 'draft' as const })
   await assert.rejects(agyCommand(id, 'compact', draft), (e: { status?: number; message?: string }) => e.status === 409 && /draft|打ちかけ|unsent/i.test(e.message ?? ''))
 })

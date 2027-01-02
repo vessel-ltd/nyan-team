@@ -95,13 +95,13 @@ export function helpDetail() {
 
   nyan devices                     一覧
   nyan devices --revoke <id の先頭>  失効（1件に絞れたときだけ）
-  nyan devices --revoke all        全部 失効（⚠️ 全端末が繋がらなくなる）
+  nyan devices --revoke all        全部 失効（⚠️ relay 経由では全端末が繋がらなくなる）
 `,
       `nyan devices — phones registered on this machine
 
   nyan devices                        list
   nyan devices --revoke <id prefix>   revoke (only when it matches exactly one)
-  nyan devices --revoke all           revoke all (⚠️ no phone can connect afterwards)
+  nyan devices --revoke all           revoke all (⚠️ no phone can connect over the relay afterwards)
 `,
     ),
     status: t(

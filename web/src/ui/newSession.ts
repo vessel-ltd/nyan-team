@@ -32,7 +32,7 @@ export function startHosts(states: readonly HostState[], transports: readonly Tr
 
 type ToolChoice = StartOptions['tools'][number]
 
-const TOOL_NAMES: Record<StartTool, string> = { claude: 'Claude Code', codex: 'Codex' }
+const TOOL_NAMES: Record<StartTool, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'agy' }
 
 /** ★ The tools this PC can start. ⚠️ One this app does not know (a newer agent) is left out */
 export function startTools(options: StartOptions): ToolChoice[] {
@@ -78,6 +78,11 @@ export async function launchAndWait(
 /** Why no folder can be picked: what the PC says, else how a folder gets here */
 export function noFolderText(choice: ToolChoice): string {
   if (choice.note) return choice.note
+  if (choice.tool === 'agy')
+    return t(
+      '選べるフォルダがありません。PC のフォルダで一度 agy を起動して信頼すると、ここに出ます。',
+      'No folder to pick. Run agy once in a folder on the PC and trust it; it then shows up here.',
+    )
   return choice.tool === 'codex'
     ? t(
         '選べるフォルダがありません。PC のフォルダで一度 codex を起動して信頼すると、ここに出ます。',
@@ -91,6 +96,11 @@ export function noFolderText(choice: ToolChoice): string {
 
 /** What the dialog says at its foot */
 export function startNote(tool: StartTool | undefined): string {
+  if (tool === 'agy')
+    return t(
+      'PC に窓は開きません。いつも auto モードで始まり、コマンドもほとんど確認なしで走ります。PC で続けるときは、先にここから終了してください（開くコマンドが出ます）。',
+      'No window opens on the PC. It always starts in auto mode, and runs most commands without asking. To go on with it on the PC, end it here first (the command to open it is then shown).',
+    )
   return tool === 'codex'
     ? t(
         'PC に窓は開きません。モデルと承認のしかたは、PC の Codex の設定のとおりです。PC で開く方法は、会話の一番上に出ます。',

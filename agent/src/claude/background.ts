@@ -9,7 +9,7 @@
 //    (measured 2026-12-28; in its own scope it stayed).
 
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { stat, unlink } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve as absolute } from 'node:path'
@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { readJsonFile, stateDir, statePath } from '../state.ts'
 import { sameProcStart } from './sessionIndex.ts'
 
-const VIEW = fileURLToPath(new URL('../../../scripts/bg_view.py', import.meta.url))
+export const VIEW = fileURLToPath(new URL('../../../scripts/bg_view.py', import.meta.url))
 
 /** A live background session: what is needed to reach it */
 export interface BackgroundRef {
@@ -33,7 +33,7 @@ export interface BackgroundRef {
 /** ⚠️ Handed to the CLI as an argument: only the form the CLI writes (never something starting with `-`) */
 export const JOB_ID = /^[0-9a-f]{8}$/
 
-function executable(path: string): boolean {
+export function executable(path: string): boolean {
   try {
     accessSync(path, constants.X_OK)
     return statSync(path).isFile()
@@ -42,21 +42,42 @@ function executable(path: string): boolean {
   }
 }
 
-function onPath(name: string, skip?: string): string | undefined {
+/** Line 2 of the file our installer puts on the PATH for `claude` and `agy` (`SHIM_MARK` in `install-relay.mjs`) */
+const SHIM_LINE = '# nyan-remote: 打鍵で渡す経路'
+
+/**
+ * ⚠️ Our own entry is known by its mark, not by its place: with the state directory elsewhere (`NYAN_REMOTE_STATE_DIR`) the
+ * one in `~/.nyan-remote/bin` was taken for the real program, and a second relay ran in between (measured 2027-01-02).
+ */
+export function isShim(path: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    const buf = Buffer.alloc(256)
+    return buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0)).split('\n')[1]?.startsWith(SHIM_LINE) === true
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/** The real program of this name. ⚠️ Never our own shim: it would put a second relay in between */
+export function onPath(name: string, more: readonly string[] = []): string | undefined {
   // ★ Also next to node (a claude installed with npm under nvm is there, and a service's PATH does not have it)
-  for (const dir of [...(process.env.PATH ?? '').split(delimiter), dirname(process.execPath)]) {
-    if (!isAbsolute(dir) || dir === skip) continue
+  for (const dir of [...(process.env.PATH ?? '').split(delimiter), dirname(process.execPath), ...more]) {
+    if (!isAbsolute(dir)) continue
     const path = join(dir, name)
-    if (executable(path)) return path
+    if (executable(path) && !isShim(path)) return path
   }
   return undefined
 }
 
-/** The real `claude`. ⚠️ Never our own shim (`~/.nyan-remote/bin`): it would put a second relay in between */
+/** The real `claude` */
 export function realClaude(): string | undefined {
   const set = process.env.NYAN_REMOTE_CLAUDE_BIN
   if (set) return isAbsolute(set) && executable(set) ? set : undefined
-  return onPath('claude', join(stateDir(), 'bin'))
+  return onPath('claude')
 }
 
 /** The version `systemd-run --version` prints */

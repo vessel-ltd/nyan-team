@@ -107,7 +107,7 @@ export function Permissions({
   ) => Promise<{ ok: boolean; reason?: string; at?: string; unsure?: true }>
   /** Whether it is shown at the bottom of the thread (the same placement as Claude's Android app) */
   inThread?: boolean
-  /** ★ A background session (`claude --bg`, or a Codex one started from the phone): there is no window on the PC to point at (2026-12-31) */
+  /** ★ A background session (`claude --bg`, or a Codex or agy one started from the phone): there is no window on the PC to point at (2026-12-31) */
   background?: boolean
 }) {
   const [busy, setBusy] = useState<string>()
@@ -147,8 +147,9 @@ export function Permissions({
    *   the phone showed nothing while the command ran). Shown above the cards until dismissed.
    */
   if (items.length === 0) return null
-  /** Where one without a window is opened on the PC */
+  /** Where one without a window is opened on the PC. ⚠️ An agy is not: it must be ended first */
   const onPc = items.some((p) => p.tool === 'codex') ? 'codex resume' : 'claude agents'
+  const agyHere = items.some((p) => p.tool === 'agy')
 
   const pick = (key: string, question: string, label: string, multi: boolean): void => {
     setPicked((prev) => {
@@ -479,6 +480,8 @@ export function Permissions({
               'バックグラウンドのエージェントからの要求は、PCの画面に出ないことがあります（ここで答えるのが確実です）。',
               'Requests from background agents may not appear on the PC screen (answering here is the sure way).',
             )
+          : background && agyHere
+          ? t('このセッションは PC に窓がありません。ここで答えてください。', 'This session has no window on the PC. Answer here.')
           : background && items.some((p) => p.needsPc)
           ? t(
               `このセッションは PC に窓がありません。PC で答えるときは ${onPc} で開きます。`,

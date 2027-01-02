@@ -101,6 +101,8 @@ export interface ScreenDialog {
  */
 export const FOOTER_HINTS = ['↑/↓ Navigate', '→ Next', '← Back', 'space Toggle', 'enter Select', 'enter Submit', 'enter Submit All', 'enter Write-in', 'esc Skip', 'esc Back'] as const
 export type FooterHint = (typeof FOOTER_HINTS)[number]
+/** ★ agy 1.6.7 writes them in lower case ("enter select · esc skip"): the same words, so the same hint (2027-01-02) */
+const HINT_OF = new Map<string, FooterHint>(FOOTER_HINTS.map((h) => [h.toLowerCase(), h]))
 
 const QUESTION = /^Question (\d+)\/(\d+): (.*)$/
 const OPTION = /^(>| ) (\d+)\. (?:\[( |x)\] )?(.*)$/
@@ -183,11 +185,11 @@ export function parseDialog(screen: string): ScreenDialog | undefined {
 
 /** ★ A footer line: only known hints, the last one giving ESC's meaning; undefined for any other line */
 function footerOf(l: string): { esc: ScreenDialog['esc']; hints: Set<FooterHint> } | undefined {
-  const parts = l.trim().split(/\s+·\s+/)
+  const parts = l.trim().split(/\s+·\s+/).map((x) => HINT_OF.get(x.toLowerCase()))
   const end = parts[parts.length - 1]
   if (end !== 'esc Skip' && end !== 'esc Back') return undefined
-  if (!parts.every((x) => (FOOTER_HINTS as readonly string[]).includes(x))) return undefined
-  return { esc: end === 'esc Skip' ? 'skip' : 'back', hints: new Set(parts as FooterHint[]) }
+  if (!parts.every((x) => x !== undefined)) return undefined
+  return { esc: end === 'esc Skip' ? 'skip' : 'back', hints: new Set(parts) }
 }
 
 /** A row that reads as key hints ("enter Select · ctrl+enter Submit"): every part a key, then what it does */
@@ -261,7 +263,7 @@ export function surveyShown(screen: string): boolean {
   const rows = screen.split('\n').map((l) => l.replace(/\s+$/, ''))
   return rows.some((row, i) => {
     if (!/^ ?How's the CLI experience so far\?/.test(row)) return false
-    const c = rows.slice(i + 1, i + 4).findIndex((r) => /^ ?\[1\] .*\[0\] Skip$/.test(r))
+    const c = rows.slice(i + 1, i + 4).findIndex((r) => /^ ?\[1\] .*\[0\] Skip$/i.test(r))
     // ⚠️ Below every rule and every prompt row: one left above a box (in a copy out of step, its rule cut short) is not
     //    in its place (agy · codex review)
     return c >= 0 && !rows.slice(i + 2 + c).some((r) => RULE_LIKE.test(r) || /^>/.test(r))
@@ -514,7 +516,7 @@ export function slashPicked(screen: string, command: string, about: string): boo
   const rows = screen.split('\n').map((l) => l.replace(/\s+$/, ''))
   const at = rows.findIndex((l) => l.startsWith(`> ${command}  `) && l.slice(command.length + 2).trim().startsWith(about))
   if (at < 0) return false
-  return rows.slice(at + 1, at + 4).some((l) => /(?:^|·\s)enter Select(?:\s·|$)/.test(l.trim()))
+  return rows.slice(at + 1, at + 4).some((l) => /(?:^|·\s)enter Select(?:\s·|$)/i.test(l.trim()))
 }
 
 /**
@@ -760,7 +762,7 @@ export function ownApprovalShows(screen: string, command: string): boolean {
   if (!/^(?:>\s)?1\. Yes, run command$/.test(rows[q + 1] ?? '')) return false
   const foot = footerRows(screen)
   // ⚠️ The key row stands in only where nothing says what ESC does (another meaning there ⇒ not read)
-  if (!foot.some((l) => /^esc to cancel(?:\s|$)/.test(l)) && !(foot.some((l) => /^↑\/↓ Navigate · tab Amend(?: · |$)/.test(l)) && !foot.some((l) => /(?:^|· )esc /.test(l)))) return false
+  if (!foot.some((l) => /^esc to cancel(?:\s|$)/.test(l)) && !(foot.some((l) => /^↑\/↓ Navigate · tab Amend(?: · |$)/i.test(l)) && !foot.some((l) => /(?:^|· )esc /.test(l)))) return false
   return rowsShowCommand(rows.slice(at + 1, q), command)
 }
 
@@ -774,7 +776,7 @@ export function ownApprovalShows(screen: string, command: string): boolean {
 export function noOwnApprovalShown(screen: string): boolean {
   if (inChildView(screen) || viewOwnerOf(screen) !== 'parent') return false
   const at = inputBoxAt(screen)
-  return at !== undefined && !screen.split('\n').slice(at.end + 1).some((l) => /^\s*(?:>\s+)?\d+\. |↑\/↓ Navigate|^\s*esc to cancel/.test(l))
+  return at !== undefined && !screen.split('\n').slice(at.end + 1).some((l) => /^\s*(?:>\s+)?\d+\. |↑\/↓ Navigate|^\s*esc to cancel/i.test(l))
 }
 
 /** ★ The approval dialog is open with exactly the two measured choices: 1 approves, 2 denies (agy 1.5.16) */

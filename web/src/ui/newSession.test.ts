@@ -45,7 +45,9 @@ test('★ nothing to pick: what the PC says comes first; each tool has its own w
   assert.equal(noFolderText({ tool: 'codex', accounts: [], note: 'open codex once' }), 'open codex once')
   assert.match(noFolderText({ tool: 'codex', accounts: [] }), /codex/)
   assert.match(noFolderText({ tool: 'claude', accounts: [] }), /claude/)
+  assert.match(noFolderText({ tool: 'agy', accounts: [] }), /agy/)
   assert.doesNotMatch(startNote('codex'), /claude/)
+  assert.match(startNote('agy'), /auto/)
   assert.match(startNote('claude'), /claude agents/)
 })
 

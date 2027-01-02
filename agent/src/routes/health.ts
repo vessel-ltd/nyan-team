@@ -80,6 +80,7 @@ export async function health(): Promise<AgentHealth> {
       'agy-child-approve',
       'agy-compact',
       'agy-clear',
+      'agy-exit',
       'agy-files',
       'agy-approve',
       'agy-auto-approve',

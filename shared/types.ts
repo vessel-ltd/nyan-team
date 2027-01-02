@@ -79,7 +79,7 @@ export interface SessionSummary {
   waitingFor?: string
   /** Whether the process is alive (was it in claude agents --json) */
   live: boolean
-  /** ★ A background session (`claude --bg`, or a Codex one started from the phone): it has no window on the PC (2026-12-30). Only on live rows */
+  /** ★ A background session (`claude --bg`, or a Codex or agy one started from the phone): it has no window on the PC (2026-12-30). Only on live rows */
   background?: true
   /** ★ The command that opens this background session in a terminal on the PC (2026-12-31). Shown to be copied, never run by us */
   attach?: string
@@ -355,6 +355,8 @@ export type AgentFeature =
   | 'agy-compact'
   /** ★ agy's input box on the PC cleared from the phone through `/sessions/:id/clear` (2026-11-22 / docs/AGY.md §16) */
   | 'agy-clear'
+  /** ★ `exit` for an agy conversation: its process is asked to end, nothing is typed (2027-01-02 / docs/AGY.md §22) */
+  | 'agy-exit'
   /**
    * ★ Files from the phone go to agy too (2026-11-22 / docs/AGY.md §17): named by their path in the typed text.
    * ⚠️ The phone shows 📎 on an agy row only with it (an older agent refused files for agy).
@@ -1491,7 +1493,7 @@ export interface CommandResult {
   id: CommandId
   /** ★ `exit` of a Codex conversation that may be open on the PC: it is in the archive of Codex, and a screen there offers to go on */
   window?: true
-  /** ★ With `window`: the command that opens it again (shown, never run by us) */
+  /** ★ With `window`, and for an agy: the command that opens it again (shown, never run by us) */
   attach?: string
 }
 
@@ -1510,7 +1512,7 @@ export interface StartAccount {
   login?: string
   folders: StartFolder[]
 }
-export type StartTool = 'claude' | 'codex'
+export type StartTool = 'claude' | 'codex' | 'agy'
 export interface StartOptions {
   /**
    * `note`: why it cannot be picked from right now (Codex is not running, or did not start).

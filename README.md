@@ -109,7 +109,8 @@ nyan-team can type into your sessions and answer their approvals, so it is built
 - **The relay cannot read your sessions.** Phone and PC encrypt end to end; the relay carries ciphertext and some
   metadata. You can run your own relay or use Tailscale instead.
 - **A phone joins only through the PC.** Pairing needs a QR code shown on that PC (one-time, 5 minutes). Revoke a phone
-  from the phone or with `nyan devices`.
+  from the phone or with `nyan devices`. On the Tailscale route, your Tailscale login lets a phone in: to cut one off,
+  remove it in the Tailscale admin console.
 - **Each PC keeps its own rules in a team.** Approvals, and refusing messages that start with `/` or `!`, are checked
   on the member's own PC. The lead can answer members' command approvals only for the 3 or 24 hours you allowed.
 - **You trust the app you load.** As with any web app, your phone runs the code that `app.nyan-team.app` serves; with
@@ -436,6 +437,10 @@ With several PCs, open the app from one of them (say `pc-a`) and pair the others
 (Nothing is accepted automatically: any web page served from any machine on your tailnet would otherwise be able to
 use your Tailscale identity against the agent.)
 
+⚠️ **Lost a phone?** On this route the agent checks the Tailscale login, not the phone's registration, so
+`nyan devices --revoke` alone does not cut it off. Remove the phone in the Tailscale admin console. If the PC also uses a
+relay, do both.
+
 nyan-team assumes you are the only OS user on the PC, on every route: do not run it on a shared PC
 (see [Assumptions and known limitations](SECURITY.md#assumptions-and-known-limitations)).
 
@@ -461,7 +466,8 @@ you can open it from `claude agents` in that folder, or with the command the pho
 stops it.
 
 **What it allows:** with it off, a stolen unlocked phone can only act on sessions that are open on the PC. With it on,
-that phone can start work on the PC at any time. Revoke a lost phone with `nyan devices`.
+that phone can start work on the PC at any time. Revoke a lost phone with `nyan devices`; if you use
+the Tailscale route, also remove it in the Tailscale admin console.
 
 - Only folders you already trusted on that PC, in the tool you pick, can be picked. The phone cannot send a path.
 - Claude Code sessions always start in its auto mode, as `claude` does in a terminal by default, even if your settings choose
@@ -474,6 +480,10 @@ that phone can start work on the PC at any time. Revoke a lost phone with `nyan 
   `codex app-server daemon start` there, only when you press it. A session stays open for 7 days without use, or until you
   end it, or Codex itself restarts (an update, a reboot). `codex resume` on the PC goes on with it at any time; from then on it closes about a minute after
   you close it there. Any open Codex session can be ended from the phone; one that is open on the PC offers to go on (press U).
+- agy sessions always start in agy's auto mode, which runs most commands without asking, also ones that delete files outside
+  the folder. agy has no background mode, so it runs in a terminal nobody sees. To go on with it on the PC, end it from the phone
+  first, then run the command the phone shows. While it runs, your first instruction can be seen in the PC's process list.
+  An agy you opened on the PC (through nyan-team) can be ended from the phone too.
 - The agent's log says which phone started one, and never what you wrote.
 - macOS (from 1.0.18), and Linux and WSL with systemd 254 or later (Ubuntu 24.04 or later; Codex sessions do not need systemd). A PC that
   sleeps cannot be reached: a laptop with its lid closed usually does.
@@ -551,6 +561,11 @@ How it works:
 - **Closing the terminal ends the session**, just like plain `claude`. nyan-team keeps nothing
   alive on its own; if you want that, you can still run `claude` inside tmux yourself.
 - **Windows needs WSL** for now.
+- **Linux without systemd is not supported.** Some containers, WSL with systemd turned off, and Debian inside Termux
+  on Android have none, so the installer and `nyan update` stop there. To try it anyway, set
+  `NYAN_REMOTE_NO_SERVICE=1` for the install and every update. You then start and restart the agent yourself, and
+  install the hooks with the command it prints. Pending approvals are not checked either, so run `nyan pending`
+  before you update.
 - **iOS notification stacking.** iOS ignores notification `tag` replacement, so repeated updates
   pile up instead of replacing each other. Android replaces them as intended.
 - **The web app is not served from the relay.** It is served over HTTPS from a public origin; the relay
@@ -568,7 +583,6 @@ How it works:
 - **Homebrew** — install and update with Homebrew on macOS.
 - **Voice** — talk to a session and hear its replies read aloud, hands-free.
 - **More CLIs** — more coding agents as team members, beyond Claude Code, Codex and agy.
-- **Start sessions from the phone** — open a new Claude Code, Codex or agy session on a PC from the phone.
 
 ---
 

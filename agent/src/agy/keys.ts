@@ -931,6 +931,87 @@ export async function stopAgy(
   })
 }
 
+/** ★ How long an end waits for agy to be gone (measured 0.7–0.8 s, also while a command runs or a card is up / 1.6.7) */
+export const AGY_END_WAIT_MS = 7000
+/** ⚠️ agy ignores the signal in its first second or so (measured): it is sent again */
+const AGY_END_AGAIN_MS = 2000
+
+export type AgyEndFailure = AgyTargetFailure | 'answering' | 'not-ended'
+
+export const AGY_END_REFUSAL: Record<AgyEndFailure, () => [number, string]> = {
+  'not-open': AGY_SEND_REFUSAL['not-open'],
+  shared: () => [
+    409,
+    t('この会話は2つの agy で開かれています。スマホからは終了できません（PC で閉じてください）。', 'This conversation is open in two agys. It cannot be ended from the phone (close it on the PC).'),
+  ],
+  'no-relay': () => [
+    409,
+    t('この agy は nyan-team を通さずに起動しています。スマホからは終了できません（PC で閉じてください）。', 'This agy was not started through nyan-team. It cannot be ended from the phone (close it on the PC).'),
+  ],
+  broken: AGY_SEND_REFUSAL.broken,
+  unverified: AGY_STOP_REFUSAL.unverified,
+  answering: AGY_STOP_REFUSAL.answering,
+  'not-ended': () => [502, t('終了できませんでした。もう一度試してください。', 'Could not end it. Try again.')],
+}
+
+/**
+ * ★★ End the agy showing this conversation (2027-01-02 / docs/AGY.md §22): SIGTERM, which agy takes as an ordinary exit —
+ * it ends what it was running, keeps the conversation and prints how to resume it (measured 1.6.7). Nothing is typed, so
+ * it works in any state, also on a card the phone cannot answer.
+ * ⚠️⚠️ The process is checked right before every signal (the relay's pid and start time, and that it is an agy): a pid that
+ *    was used again is never signalled.
+ */
+export async function endAgy(
+  conversationId: string,
+  deps: AgyKeysDeps = defaultAgyKeysDeps(),
+  kill: (pid: number) => void = (pid) => process.kill(pid, 'SIGTERM'),
+  waitMs: number = AGY_END_WAIT_MS,
+): Promise<AgyResult<AgyEndFailure>> {
+  const key = keyOf(conversationId)
+  if (answering.has(key)) return { ok: false, reason: 'answering' }
+  // ⚠️ From the press on, the queue included: no signal once the phone was told it did not work (codex / agy review)
+  const end = Date.now() + waitMs
+  return serializeBySession(key, async () => {
+    let pid: number | undefined
+    let since = 0
+    let again = 0
+    while (pid === undefined || exists(pid)) {
+      if (Date.now() >= again) {
+        // ⚠️ Looked up before every signal: on the PC it may have gone to another conversation meanwhile (codex review),
+        //    and one that is closing no longer shows this one
+        const target = await findAgyTarget(conversationId, await withLocksProbed(deps))
+        // ⚠️⚠️ Its lock once more, last: a `/new` on the PC while the files above were read moved it already, before its
+        //    status line said so (codex review)
+        const locks = typeof target === 'string' ? undefined : deps.locksOf ? deps.locksOf(target.pid) : await agyLocksOfAsync(target.pid, deps.home)
+        if (Date.now() >= end) return { ok: false, reason: 'not-ended' }
+        if (typeof target !== 'string' && locks?.includes(conversationId) && (pid === undefined || (pid === target.pid && since === target.pane.startedAt))) {
+          pid = target.pid
+          since = target.pane.startedAt
+          try {
+            kill(pid)
+          } catch {
+            // gone in between: seen on the next look
+          }
+        } else if (pid === undefined) return { ok: false, reason: typeof target === 'string' ? target : 'unverified' }
+        again = Date.now() + AGY_END_AGAIN_MS
+      }
+      if (Date.now() >= end) return { ok: false, reason: 'not-ended' }
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return { ok: true }
+  })
+}
+
+/** ⚠️ Only "no such process" counts as gone */
+function exists(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
 /**
  * ★★ Clear the PC's input box of an agy from the phone (2026-11-22 / docs/AGY.md §16). Measured on 1.5.14 (tmux):
  *  - Ctrl-U deletes from the cursor to the start of its line (only that line of a draft of several lines; what is

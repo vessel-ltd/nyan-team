@@ -12,7 +12,6 @@ export const ROADMAP = [
   { title: 'Homebrew', text: 'install and update with Homebrew on macOS.' },
   { title: 'Voice', text: 'talk to a session and hear its replies read aloud, hands-free.' },
   { title: 'More CLIs', text: 'more coding agents as team members, beyond Claude Code, Codex and agy.' },
-  { title: 'Start sessions from the phone', text: 'open a new Claude Code, Codex or agy session on a PC from the phone.' },
 ]
 
 /** The README's roadmap lines, as they must read */

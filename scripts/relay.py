@@ -37,6 +37,7 @@ CLI が `<CLAUDE_CONFIG_DIR>/sessions/<pid>.json` に `sessionId` を書くの�
 from __future__ import annotations
 
 import argparse
+import atexit
 import errno
 import fcntl
 import json
@@ -777,22 +778,29 @@ def note_paste(reg_path: str | None, mode: bool) -> bool:
         return False
 
 
-def register(child_pid: int, sock_path: str, screen: bool = False, tail: bool = False) -> str | None:
+def register(child_pid: int, sock_path: str, screen: bool = False, tail: bool = False, start: str | None = None) -> str | None:
     """Register ourselves. ⚠️ Temp file → rename (never let a half-written file be read / §8.3).
     ★ `tail`: …and answers it with Claude's latest output (`Tail`), not with a screen.
-    ★ `screen`: this relay answers `SCREEN_REQUEST` (an older one would type the byte: the agent asks only when it says so)"""
+    ★ `screen`: this relay answers `SCREEN_REQUEST` (an older one would type the byte: the agent asks only when it says so)
+    ★ `start`: started from the phone in a terminal nobody sees (`bg_view.py --start`); the agent finds it by this"""
     d = os.path.join(state_dir(), "panes")
+    started = proc_start(child_pid)
+    if start and not started:
+        # ⚠️ The agent would never take it for that process (a `ps` too slow on a Mac): not reachable = not started (codex review)
+        log(_t("名乗れなかった: 起動時刻が読めない", "could not register: no start time"))
+        return None
     try:
         os.makedirs(d, mode=0o700, exist_ok=True)
         path = os.path.join(d, f"{child_pid}.json")
         tmp = f"{path}.{os.getpid()}.tmp"
         body = {
             "pid": child_pid,
-            "procStart": proc_start(child_pid),
+            "procStart": started,
             "socket": sock_path,
             "startedAt": int(time.time() * 1000),
             **({"screen": True} if screen else {}),
             **({"tail": True} if tail else {}),
+            **({"start": start} if start else {}),
         }
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(json.dumps(body))
@@ -952,6 +960,36 @@ def peer_uid(conn: socket.socket) -> int | None:
         return None
 
 
+def end_child(pid: int, wait: float = 3.0) -> int:
+    """★ The program started from the phone, its terminal closed: it must not stay (docs/AGY.md §22). agy ignores a signal
+    in its first second or so (measured 1.6.7), and then nobody could see or reach it (codex / agy review).
+    ★ SIGTERM first, again every second: agy then ends what it was running too.
+    Returns its wait status (0 when it was waited for before)."""
+    until = time.monotonic() + wait
+    again = 0.0
+    while time.monotonic() < until:
+        # ⚠️ Looked at before every signal: once waited for, the pid can be anyone's (codex / agy review)
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return 0
+        if done:
+            return status
+        if time.monotonic() >= again:
+            again = time.monotonic() + 1
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        time.sleep(0.05)
+    try:
+        # (a session leader: `pty.fork`)
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    return os.waitpid(pid, 0)[1]
+
+
 def main() -> int:
     # ★★ **Do not drop `_NYAN_REMOTE_SHIM`** (policy changed on 2026-08-24).
     #
@@ -968,6 +1006,10 @@ def main() -> int:
     # ★ Announce as this process instead of the child (2026-12-30 / `scripts/bg_view.py`): the child is `claude attach`,
     #   but the session the agent looks up is the background one it shows
     ap.add_argument("--pane-pid", type=int)
+    # ★ The id the agent gave this start (`bg_view.py --start` / docs/AGY.md §22), repeated in the announcement.
+    #   ⚠️ **No fail-open with it**: nobody sees that terminal, so without the relay the program would work on the
+    #   instruction where nobody can reach it, while the phone says it did not start (codex review)
+    ap.add_argument("--start")
     ap.add_argument("-h", "--help", action="store_true")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     args = ap.parse_args()
@@ -1049,6 +1091,8 @@ def main() -> int:
         except (OSError, ValueError) as e:
             _give_up(str(e))
             plain = True
+    if (plain or listener is None or saved is None) and args.start:
+        return 1
     if plain or listener is None or saved is None:
         log(_t("素で exec する", "exec directly"))
         os.execvp(cmd[0], cmd)
@@ -1073,19 +1117,42 @@ def main() -> int:
         except (OSError, ValueError):
             pass
 
+    if args.start and dying["sig"]:
+        # (the start was given up already: nothing may run any more)
+        signal.set_wakeup_fd(-1)
+        _give_up("signal")
+        return 1
+    # ★ Started from the phone: the program waits at this gate until it is registered — one nobody can find must not even
+    #   begin on its instruction (codex review)
+    gate: list[int] = []
     try:
+        gate = list(os.pipe()) if args.start else []
         pid, master = pty.fork()
     except OSError as e:
         # ⚠️ Never fall back to "cannot start" here either (happens with process-count limits etc.)
         signal.set_wakeup_fd(-1)
         _give_up(f"pty を作れなかった: {e}")
+        if args.start:
+            return 1
         os.execvp(cmd[0], cmd)
     if pid == 0:
         # child: pty.fork already did setsid and the controlling terminal
+        if gate:
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+                signal.signal(sig, signal.SIG_DFL)
+            os.close(gate[1])
+            # (closed without a word: the relay gave up)
+            if not os.read(gate[0], 1):
+                os._exit(127)
         try:
             os.execvp(cmd[0], cmd)
         except OSError:
             os._exit(127)
+    if args.start:
+        # ⚠️ However this relay ends: its terminal can go away before the loop below is reached, and the exception from
+        #    `setraw` then skipped the end of the child (codex / agy review). One still at the gate ends by the signal
+        atexit.register(end_child, pid)
+        os.close(gate[0])
 
     if ws:
         set_winsize(master, ws)
@@ -1123,10 +1190,16 @@ def main() -> int:
         view = viewer_for(cmd[0], *(winsize_of(get_winsize(STDOUT)) or (24, 80)))
         #   ⚠️ Not with a socket path of one's own choice: another relay, an older one, may listen there by the time the
         #      agent asks, and would type the request
-        reg_path = register(args.pane_pid or pid, sock_path, isinstance(view, Screen), isinstance(view, Tail) and not args.sock)
+        reg_path = register(args.pane_pid or pid, sock_path, isinstance(view, Screen), isinstance(view, Tail) and not args.sock, args.start)
         if reg_path:
             global _REJECT_PATH
             _REJECT_PATH = rejected_path_for(reg_path)
+        elif args.start:
+            dying["sig"] = signal.SIGTERM
+        if args.start:
+            if not dying["sig"]:
+                os.write(gate[1], b"+")
+            os.close(gate[1])
         # ★★ **"Started" alone is not evidence that keystrokes work** (review B5).
         #    If it cannot register in `panes/`, the agent cannot find it = keystrokes do not work.
         #    ⇒ Put the registration result on the same line (the install script looks at this).
@@ -1435,7 +1508,7 @@ def main() -> int:
     except OSError:
         pass
     try:
-        _, status = os.waitpid(pid, 0)
+        status = end_child(pid) if args.start else os.waitpid(pid, 0)[1]
     except (ChildProcessError, OSError):
         # ⚠️ Even if missed, do not make it look like "it could not start"
         return 128 + dying["sig"] if dying["sig"] else 0

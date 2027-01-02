@@ -7,6 +7,8 @@ import type { StartOptions, StartResult } from '../../../shared/types.ts'
 import { commandLikeMessage } from '../../../shared/types.ts'
 import { t } from '../../../shared/i18n.ts'
 import { actorOf } from '../auth.ts'
+import { agyStart, agyStartable, agyStartAccounts } from '../agy/start.ts'
+import { conversationOf } from '../agy/sessions.ts'
 import { stopBackground, type BackgroundRef } from '../claude/background.ts'
 import { discoverConfigDirs } from '../claude/configDirs.ts'
 import { failureMessage, validateText } from '../claude/inbox.ts'
@@ -54,10 +56,10 @@ const FAILURE: Record<StartFailure, () => [number, string]> = {
   ],
 }
 
-/** ★ Why nothing can be started here, `undefined` = something can. ⚠️ Codex needs neither `claude` nor systemd */
+/** ★ Why nothing can be started here, `undefined` = something can. ⚠️ Codex needs neither `claude` nor systemd, agy no `claude` */
 export async function startBlocked(): Promise<StartUnavailable | undefined> {
   const why = await startUnavailable()
-  return why !== undefined && why !== 'off' && (await codexStartable()) ? undefined : why
+  return why !== undefined && why !== 'off' && ((await codexStartable()) || (await agyStartable())) ? undefined : why
 }
 
 async function ready(tool?: 'claude'): Promise<void> {
@@ -74,14 +76,16 @@ const codexNote = (failed: 'failed' | 'no-codex' | undefined): string =>
 
 export async function startOptions(): Promise<StartOptions> {
   await ready()
-  const [claude, codex] = await Promise.all([
+  const [claude, codex, agy] = await Promise.all([
     startUnsupported() ? undefined : discoverConfigDirs(config().configDirs).then(startAccounts),
     codexStartAccounts(),
+    agyStartAccounts(),
   ])
   return {
     tools: [
       ...(claude ? [{ tool: 'claude' as const, accounts: claude }] : []),
       ...(codex ? [{ tool: 'codex' as const, accounts: codex.accounts, ...(codex.running ? {} : { note: codexNote(codex.failed) }), ...(codex.starting ? { starting: true as const } : {}) }] : []),
+      ...(agy ? [{ tool: 'agy' as const, accounts: agy }] : []),
     ],
   }
 }
@@ -106,7 +110,7 @@ export async function startRoute(ctx: Ctx): Promise<StartResult> {
   const tool = body.tool
   // ⚠️ "Off" is answered before anything about the request
   await ready(tool === 'claude' ? tool : undefined)
-  if (tool !== 'claude' && tool !== 'codex') throw new HttpError(400, t('その種類のセッションは始められません。', 'That kind of session cannot be started.'))
+  if (tool !== 'claude' && tool !== 'codex' && tool !== 'agy') throw new HttpError(400, t('その種類のセッションは始められません。', 'That kind of session cannot be started.'))
   const text = typeof body.text === 'string' ? body.text.trim() : ''
   if (inboxRefusal(text)) throw new HttpError(400, commandLikeMessage())
   const bad = validateText(text)
@@ -122,8 +126,8 @@ export async function startRoute(ctx: Ctx): Promise<StartResult> {
     const res = await (async () => {
       const none = { ok: false, reason: 'no-folder' } as const
       if (typeof account !== 'string' || typeof folder !== 'string') return none
-      if (tool === 'codex') {
-        const r = await codexStart(account, folder, text)
+      if (tool !== 'claude') {
+        const r = await (tool === 'codex' ? codexStart : agyStart)(account, folder, text)
         if (r.ok) known = account
         return r
       }
@@ -154,6 +158,8 @@ const DISMISS: Record<DismissFailure, () => [number, string]> = {
 export async function sessionDismiss(ctx: Ctx): Promise<{ ok: true; at: string }> {
   const sessionId = ctx.params['id']
   if (!sessionId) throw new HttpError(400, t('session id が必要です', 'A session id is required.'))
+  // ⚠️ An older app offers it on an agy row too (agy review). Never an agy id into Claude's code (docs/AGY.md §7)
+  if (conversationOf(sessionId)) throw new HttpError(400, t('agy の会話では使えません。', 'Not available for agy conversations.'))
   const res = await dismissDialog(await discoverConfigDirs(config().configDirs), sessionId, { hasPendingApproval: () => hasPendingForSession(sessionId) })
   console.log(`[control] dismiss ${res.ok ? 'sent' : `not sent (${res.reason})`} session=${sessionId.slice(0, 8)} by=${actorOf(ctx.identity)}`)
   if (!res.ok) throw new HttpError(...DISMISS[res.reason]())

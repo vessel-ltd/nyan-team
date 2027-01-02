@@ -10,6 +10,11 @@ then takes keystrokes for that session exactly as it does for one opened on the 
 ⚠️ It ends when stdin closes (the agent holds the other end: closed after a while without use, or when the agent goes
    away). Only `claude attach` ends with it: the background session goes on (measured 2026-12-28).
 ⚠️ Nothing of the screen is kept or logged.
+
+    bg_view.py --start <id> -- <agy> …
+
+An agy started from the phone (docs/AGY.md §22): agy has no background mode, so this terminal **is** where it runs. It
+does not watch stdin and goes on when the agent stops; it ends when agy does, and agy ends with it.
 """
 
 from __future__ import annotations
@@ -31,7 +36,9 @@ ROWS, COLS = 50, 200
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pid", type=int, required=True)
+    who = ap.add_mutually_exclusive_group(required=True)
+    who.add_argument("--pid", type=int)
+    who.add_argument("--start")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     args = ap.parse_args()
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
@@ -45,13 +52,14 @@ def main() -> int:
             os.environ["TERM"] = "xterm-256color"
             # ⚠️ Set by someone, it would make the relay step aside (no keystrokes): this terminal exists only for it
             os.environ.pop("NYAN_REMOTE_NO_RELAY", None)
-            os.execv(sys.executable, [sys.executable, relay, "--pane-pid", str(args.pid), "--", *cmd])
+            os.execv(sys.executable, [sys.executable, relay, *(["--start", args.start] if args.start else ["--pane-pid", str(args.pid)]), "--", *cmd])
         except OSError:
             pass
         os._exit(127)
+    watched = [fd] if args.start else [fd, 0]
     try:
         while True:
-            r, _, _ = select.select([fd, 0], [], [])
+            r, _, _ = select.select(watched, [], [])
             if fd in r:
                 try:
                     if not os.read(fd, 65536):
