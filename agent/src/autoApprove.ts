@@ -490,7 +490,7 @@ async function toggle(
     //    ★ Written but not taken. The file is written again by the end, which waits right behind in the chain and
     //      reports a failure like any other (ninth review, high: a rewrite here whose failure nobody saw left the entry
     //      in the file, and a restart revived it).
-    if (cancelledBy(sessionId, askedAt)) return { ok: true }
+    if (cancelledBy(sessionId, askedAt, device)) return { ok: true }
     // ★★ The asker was revoked while this was saving: never installed, and the file written again without it.
     //   ⚠️ Checked here, inside the chain, at the moment it would take effect: a revocation after this point finds the
     //      entry in memory (`endAutoApproveSetBy`), one before it is seen here.
@@ -514,13 +514,15 @@ async function toggle(
  *    still waiting for its save, which then landed after the session had ended and stayed until expiry.
  * ★ Writes only when there was an entry (SessionEnd comes for every session; most never had auto-approve).
  */
-export async function endSessionAutoApprove(sessionId: string): Promise<{ had: boolean } & ({ ok: true } | { ok: false; reason: string })> {
+export async function endSessionAutoApprove(sessionId: string, revoked?: string): Promise<{ had: boolean } & ({ ok: true } | { ok: false; reason: string })> {
   // ⚠️⚠️ Both **now**, before waiting in the chain (codex 2026-11-15, seventh and eighth review, high): the chain can be
   //    busy saving another session's toggle, and meanwhile an approval of the ended session (a Codex thread that was
   //    unloaded and loaded again, a resumed session) was auto-approved —
   //    ① by the entry still in memory ⇒ dropped here (the safe direction, the same order as "off": memory first, then save);
   //    ② by an "on" asked earlier that was still saving and then installed itself ⇒ the mark below cancels it.
-  const mark = { at: ++seq, cancelled: false }
+  // ⚠️ A session that has ended stays ended, whatever phone is revoked right after
+  const before = ended.get(sessionId)
+  const mark = { at: ++seq, cancelled: false, ...(revoked !== undefined && !(before && before.revoked === undefined) ? { revoked } : {}) }
   ended.set(sessionId, mark)
   changes.set(sessionId, (changes.get(sessionId) ?? 0) + 1)
   const hadNow = state.kind === 'ok' && state.active.delete(sessionId)
@@ -573,7 +575,7 @@ export async function endAutoApproveSetBy(device: string): Promise<{ ended: stri
   const ids = [...state.active.values()].filter((a) => a.entry.device === undefined || a.entry.device === device).map((a) => a.entry.id)
   const ended: string[] = []
   let failed: string | undefined
-  for (const { id, r } of await Promise.all(ids.map(async (id) => ({ id, r: await endSessionAutoApprove(id) })))) {
+  for (const { id, r } of await Promise.all(ids.map(async (id) => ({ id, r: await endSessionAutoApprove(id, device) })))) {
     if (r.had) ended.push(id)
     if (!r.ok) failed = r.reason
   }
@@ -628,12 +630,15 @@ async function endEntriesWhere(match: (a: Active) => boolean): Promise<{ ended: 
 /** Ticks for every toggle asked and every session end (orders them; see `endSessionAutoApprove`) */
 let seq = 0
 /** Sessions that ended while their cleanup waits in the chain: when they ended */
-const ended = new Map<string, { at: number; cancelled: boolean }>()
+const ended = new Map<string, { at: number; cancelled: boolean; revoked?: string }>()
 
 /** Whether the session ended after this toggle was asked (and if so, note that an "on" was cancelled by it) */
-function cancelledBy(sessionId: string, askedAt: number): boolean {
+function cancelledBy(sessionId: string, askedAt: number, device?: string): boolean {
   const mark = ended.get(sessionId)
   if (!mark || mark.at <= askedAt) return false
+  // ★ It ended because a phone was revoked: another phone's "on" on its way stands (codex review 2027-01-02: that phone was
+  //   told it worked, and it never took effect). One whose phone is not known is cancelled with it
+  if (mark.revoked !== undefined && device !== undefined && device !== mark.revoked) return false
   mark.cancelled = true
   return true
 }

@@ -16,7 +16,7 @@
 //    and decisions reserved for people (`ExitPlanMode`).
 
 import { randomBytes } from 'node:crypto'
-import type { PermissionRequest } from '../../shared/types.ts'
+import { MAX_TEAM_MEMBERS, type PermissionRequest } from '../../shared/types.ts'
 import { requiresInteraction } from './claude/interaction.ts'
 import { shortSessionId } from './codex/ids.ts'
 
@@ -25,8 +25,8 @@ export const TEAM_APPROVAL_DURATIONS = { '3h': 3 * 60 * 60 * 1000, '24h': 24 * 6
 export type TeamApprovalDuration = keyof typeof TEAM_APPROVAL_DURATIONS
 
 
-/** At most this many members (a leader reading eight threads is already a lot) */
-export const MAX_TEAM_MEMBERS = 8
+/** At most this many members (a leader reading eight threads is already a lot). ★ Shared with the phone's screen */
+export { MAX_TEAM_MEMBERS }
 
 /** ★ agy (2026-11-22 / docs/TEAM.md §9): a member, and a lead since phase ③ (2026-11-29 / docs/TEAM.md §10.7) */
 export type TeamTool = 'claude' | 'codex' | 'agy'
@@ -186,6 +186,11 @@ export interface RemoteMember {
   peer: string
   /** Its PC's name (shown only) */
   machine: string
+  /**
+   * ★ Until when its PC said the lead may answer its approvals (ISO, that PC's clock / Vikunja #15). ⚠️ Shown by
+   *   `nyan team status` only: that PC decides every answer, and nothing here judges by this
+   */
+  approvalsUntil?: string
 }
 
 export interface Team {
@@ -264,27 +269,45 @@ export function leadTaken(sessionId: string): 'already-leading' | 'leader-in-tea
   return undefined
 }
 
+/** ★ The members on this PC of a team made from the phone, with the grant's baseline read just before (`grantBaseline`) */
+export interface LocalPart {
+  members: readonly Omit<TeamMember, 'name'>[]
+  approvals?: string
+  baseline: { waiting: readonly string[]; waitingNow: readonly string[]; cardless: readonly string[] }
+}
+
 /**
- * ★ A team whose members are all on another PC (made from the phone for a session in no team / docs/TEAM.md §12.7).
- *   Made only **after** that PC took the members in: a team without a member never exists, not even for a moment.
- * ⚠️ The id is the phone's (the invite on the members' PC names it before the team exists here): shape checked by the
- *    route, never one in use.
+ * ★ A team made from the phone (docs/TEAM.md §12.7, §12.8): members on this PC (`local`), on other PCs (`remote`), or both.
+ *   Made only **after** every other PC took its members in: a team without them never exists, not even for a moment.
+ * ⚠️ The id is the phone's (the invites on the other PCs name it before the team exists here): shape checked by the
+ *    route, never one in use. ⚠️ The members here are `m1`…`m<n>`; the other PCs were given the names after them.
  */
-export function createTeamElsewhere(
+export function createTeamFromPhone(
   leader: TeamLeader,
   id: string,
-  members: readonly RemoteMember[],
+  local: LocalPart | undefined,
+  remote: readonly RemoteMember[],
   now = Date.now(),
 ): { ok: true; team: Team } | { ok: false; reason: CreateFailure } {
-  if (members.length === 0) return { ok: false, reason: 'no-members' }
-  if (members.length > MAX_TEAM_MEMBERS) return { ok: false, reason: 'too-many' }
-  if (teams.has(id) || new Set(members.map((m) => m.name)).size !== members.length) return { ok: false, reason: 'duplicate-member' }
-  const taken = leadTaken(leader.sessionId)
-  if (taken) return { ok: false, reason: taken }
-  const team: Team = { id, leader: { ...leader }, members: [], createdAtMs: now, nextName: 0 }
-  teams.set(id, team)
-  // (the names and the numbering are the one way members elsewhere join a team)
-  if (!addRemoteMembers(team, members)) {
+  const here = local?.members.length ?? 0
+  if (here + remote.length === 0) return { ok: false, reason: 'no-members' }
+  if (here + remote.length > MAX_TEAM_MEMBERS) return { ok: false, reason: 'too-many' }
+  const names = Array.from({ length: here }, (_, i) => `m${i + 1}`)
+  if (teams.has(id)) return { ok: false, reason: 'duplicate-member' }
+  let team: Team
+  if (local && here > 0) {
+    const r = createTeam(leader, local.members, local.approvals, now, local.baseline.waiting, local.baseline.waitingNow, local.baseline.cardless, { id, names })
+    if (!r.ok) return r
+    team = r.team
+    team.nextName = here
+  } else {
+    const taken = leadTaken(leader.sessionId)
+    if (taken) return { ok: false, reason: taken }
+    team = { id, leader: { ...leader }, members: [], createdAtMs: now, nextName: 0 }
+    teams.set(id, team)
+  }
+  // (the one way members elsewhere join a team: it refuses a name taken here, and keeps the numbering)
+  if (remote.length > 0 && !addRemoteMembers(team, remote)) {
     teams.delete(id)
     return { ok: false, reason: 'duplicate-member' }
   }
@@ -304,7 +327,8 @@ export function createTeam(
   cardlessAtGrant: readonly string[] = [],
   /**
    * ★ A team hosted for a lead on another PC (docs/TEAM.md §12): its id and member names are the lead's, and the
-   *   delegation ends when the lead's does (`untilMs`, measured from now on this PC's clock)
+   *   delegation ends when the lead's does (`untilMs`, measured from now on this PC's clock). Also a team made from the
+   *   phone (`createTeamFromPhone`): the id is the phone's
    */
   hosted?: { id: string; names: readonly string[]; untilMs?: number },
 ): { ok: true; team: Team } | { ok: false; reason: CreateFailure; sessionId?: string } {
@@ -509,8 +533,8 @@ export function removeMember(sessionId: string): { team: Team; member: TeamMembe
 export function addRemoteMembers(team: Team, members: readonly RemoteMember[]): boolean {
   if (teams.get(team.id) !== team) return false
   if (memberNames(team).length + members.length > MAX_TEAM_MEMBERS) return false
-  const taken = new Set(memberNames(team))
-  if (members.some((m) => taken.has(m.name))) return false
+  const all = [...memberNames(team), ...members.map((m) => m.name)]
+  if (new Set(all).size !== all.length) return false
   team.remote = [...(team.remote ?? []), ...members.map((m) => ({ ...m }))]
   const top = Math.max(team.nextName ?? 0, ...members.map((m) => Number(/^m(\d+)$/.exec(m.name)?.[1] ?? 0)))
   team.nextName = top

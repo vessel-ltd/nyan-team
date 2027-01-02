@@ -44,6 +44,8 @@ export const AGENT_FEATURES: AgentFeature[] = [
   'uploads',
   // ★ The phone's team controls (`POST /sessions/:id/team/…` / 2026-11-29 / docs/TEAM.md §11)
   'team-controls',
+  // ★ `POST /sessions/:id/team/create` (a team picked on the phone, other PCs included / 2027-01-02 / docs/TEAM.md §12.8)
+  'team-create',
   // ★ Usage limit lines per profile (`POST /usage/limit` / 2026-12-01 / `usageLimits.ts`)
   'usage-limit',
   // ★ `POST /permission/sign-in` (an MCP sign-in finished on the phone / 2026-12-28 / `claude/signInLink.ts`)

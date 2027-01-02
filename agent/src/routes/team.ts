@@ -415,6 +415,8 @@ async function remoteStatus(team: Team): Promise<unknown[]> {
         tool: m.tool,
         account: m.account,
         machine: m.machine,
+        // ★ Vikunja #15: shown only (written by this PC when that PC took them in / `RemoteMember.approvalsUntil`)
+        ...(m.approvalsUntil ? { approvalsUntil: m.approvalsUntil } : {}),
         title: typeof row?.title === 'string' ? revealed(row.title) : '',
         // ⚠️ B's word, printed outside the data fence by the CLI: one short lowercase word or nothing (2026-12-08 security review)
         status: unreachable ? 'unreachable' : typeof row?.status === 'string' ? (/^[a-z][a-z-]{0,23}$/.test(row.status) ? row.status : 'unknown') : 'gone',
@@ -953,8 +955,9 @@ export async function teamCreate(ctx: Ctx): Promise<unknown> {
   } else for (const ref of refs) members.push(await bindMember(rowForRef(rows, ref, sessionId), ref, dirs))
   const leaderRow = rows.find((r) => r.sessionId === sessionId)
   // ⚠️⚠️ No await from here to `createTeam`: the snapshot below is the grant's moment
-  const { waiting, waitingNow, cardless } = grantBaseline(members, approvals)
-  // ⚠️ The leader itself, again, synchronously (r21 low #1: its session could end during the baseline reads)
+  // ⚠️ The leader itself, again, synchronously — before the baseline, which must be last: this read can be slow on macOS
+  //    (`ps`), and an approval that began meanwhile would count as after the grant (codex review 2027-01-02). A lead that
+  //    ends during the baseline's own reads is caught on every later call (`leaderLive`)
   if (!bound.still()) {
     throw new HttpError(409, t('リーダーのセッションが変わりました。もう一度 /nyan-team から始めてください', 'The leader session changed. Start again from /nyan-team.'))
   }
@@ -965,6 +968,7 @@ export async function teamCreate(ctx: Ctx): Promise<unknown> {
   if (pickId !== undefined && shownTables.get(sessionId)?.id !== pickId) {
     throw new HttpError(409, t('その表は古くなりました。nyan team candidates でもう一度表を出して、利用者に選び直してもらってください', 'That table is no longer current. Show it again with nyan team candidates and ask the user to pick again.'))
   }
+  const { waiting, waitingNow, cardless } = grantBaseline(members, approvals)
   const r = createTeam(
     bound.leader(leaderRow?.account ?? ''),
     members,

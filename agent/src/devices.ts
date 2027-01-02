@@ -25,7 +25,7 @@
 //   the `via:'tailscale'` route (`local`) still works.
 
 import { randomBytes } from 'node:crypto'
-import { PUBKEY_BYTES, fromBase64Url, importPublicKey, sameBytes, toBase64Url } from '../../shared/crypto.ts'
+import { PUBKEY_BYTES, fingerprint, fromBase64Url, importPublicKey, sameBytes, toBase64Url } from '../../shared/crypto.ts'
 import { readJsonFile, writeJson } from './state.ts'
 import { t } from '../../shared/i18n.ts'
 import { reasonText } from './reasons.ts'
@@ -297,6 +297,16 @@ export function authorizeDevice(info: { devicePublicRaw: Uint8Array }): Device |
   return state.devices.get(toBase64Url(info.devicePublicRaw))
 }
 
+/**
+ * ★ Whether a phone with this fingerprint (`Identity.deviceId`) is registered now (`sendToAll`).
+ * ⚠️ A list that cannot be read says nothing about anyone: true, so a broken file does not silence every phone.
+ */
+export async function isRegisteredPhone(fp: string): Promise<boolean> {
+  if (devicesBroken()) return true
+  for (const d of listDevices()) if ((await fingerprint(fromBase64Url(d.key))) === fp) return isRegisteredKey(fromBase64Url(d.key))
+  return false
+}
+
 /** Whether this public key is registered (★ the only real implementation of the check is `authorizeDevice`) */
 export function isRegisteredKey(publicRaw: Uint8Array): boolean {
   return authorizeDevice({ devicePublicRaw: publicRaw }) !== undefined
@@ -493,7 +503,11 @@ export async function registerDevice(
  * ⚠️⚠️ If saving fails, **say so** (`saved: false`). The old row stays in the file, so
  *   restarting the agent **revives it**. ⇒ The UI shows this as is. Never make it look like success.
  */
-export async function revokeDevice(key: string): Promise<DeviceResult> {
+export async function revokeDevice(
+  key: string,
+  /** ★ Called the moment the device is out (before the save, which can be slow or fail). ⚠️ Synchronous; must not throw */
+  onOut?: () => void,
+): Promise<DeviceResult> {
   return await enqueue(async () => {
     if (state.kind !== 'ok') {
       return { ok: false, reason: t(`登録済みデバイスの記録が壊れています（${state.reason}）`, `The registered-device records are broken (${reasonText(state.reason)}).`) }
@@ -501,6 +515,7 @@ export async function revokeDevice(key: string): Promise<DeviceResult> {
     const devices = state.devices
     const had = devices.delete(key)
     if (!had) return { ok: false, reason: t('そのデバイスは登録されていません', 'That device is not registered.') }
+    onOut?.()
     const saved = await writeState([...devices.values()])
     if (!saved.ok) return { ok: false, reason: saved.reason, saved: false }
     console.log(t(`[devices] デバイスを失効: ${key.slice(0, 8)}…`, `[devices] Revoked device: ${key.slice(0, 8)}…`))

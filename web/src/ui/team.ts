@@ -5,6 +5,8 @@
 //   lead's `create` approval card appears on the phone as usual. (The user chose this over a phone-side picker: nothing
 //   new on the way, the same steps as on the PC.)
 //   ★ With members on another PC, the phone makes it (2026-12-31 / user decision / §12.7): only the phone knows both PCs.
+//   ★★ 2027-01-02 (user decision / §12.8): with an agent that has `team-create`, every team from the phone is picked on
+//     one screen (`ui/TeamCreatePicker.tsx`); the request to the session is what an older agent still gets.
 // - The lead's "⋯": disband the team. A member's "⋯": leave the team. (Only what the PC can do too.)
 // - Rows show their place in a team; a member's card under a delegation says who answers it.
 // ⚠️ Every item needs the agent's `team-controls` mark (fail-closed: no mark, no item).
@@ -17,8 +19,10 @@ import { canSendTo, isAgy, isCodex } from './tool.ts'
 /**
  * ★ `add-peer`: add sessions on another PC to the team this session leads · `create-peer`: make a team with them, this
  *   session (in no team) as its lead (docs/TEAM.md §12, §12.7 / beta) — both open a picker, never act at once
+ * ★ `make`: the one screen that makes a team from sessions here and on other PCs (§12.8). Where the agent has it, it
+ *   stands for both `create` and `create-peer`
  */
-export type TeamMenuKind = 'create' | TeamAction | 'add-peer' | 'create-peer'
+export type TeamMenuKind = 'make' | 'create' | TeamAction | 'add-peer' | 'create-peer'
 
 export interface TeamMenuItem {
   kind: TeamMenuKind
@@ -77,6 +81,8 @@ export function teamMenu(
   }
   // ★ Not in a team: it can lead one, when it is running and the box may send to it
   if (!canSend || !session.live || !canSendTo(session, features)) return []
+  // ★ One item, one screen (2027-01-02 / user decision). ⚠️ An older agent keeps the two items below
+  if (features?.includes('team-create') ?? false) return [{ kind: 'make', label: t('👥 チームを作る', '👥 Make a team') }]
   return [
     {
       kind: 'create',

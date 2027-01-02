@@ -1,6 +1,6 @@
 import { attach } from '../events.ts'
 import { phoneTeamDisband, phoneTeamLeave } from './teamPhone.ts'
-import { peerAliveRoute, peerApprove, peerEnd, peerInvite, peerInviteCancel, peerJoin, peerLeft, peerPending, peerRead, peerRemove, peerSend, peerState, peerTellRoute, phoneTeamPeers } from './teamPeer.ts'
+import { peerAliveRoute, peerApprove, peerEnd, peerInvite, peerInviteCancel, peerJoin, peerLeft, peerPending, peerRead, peerRemove, peerSend, peerState, peerTellRoute, phoneTeamCreate, phoneTeamPeers } from './teamPeer.ts'
 import { Router } from '../router.ts'
 import { serveStatic } from '../static.ts'
 import { health } from './health.ts'
@@ -67,6 +67,8 @@ export function buildRouter(): Router {
   router.post('/peer-invite', peerInvite)
   router.post('/peer-invite/cancel', peerInviteCancel)
   router.post('/sessions/:id/team/peers', phoneTeamPeers)
+  // ★ A team made on one screen of the phone: sessions here and on other PCs (2027-01-02 / docs/TEAM.md §12.8)
+  router.post('/sessions/:id/team/create', phoneTeamCreate)
   // ★★ Between two agents only (`via:'peer'` / `auth.ts` `isPeerPath`): each names its team, checked against the grant.
   //    On the member PC (asked by the lead's PC):
   router.post('/peer/team/join', peerJoin)

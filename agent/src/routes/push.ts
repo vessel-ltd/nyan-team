@@ -13,6 +13,7 @@ import {
   type StoredSubscription,
 } from '../push.ts'
 import type { PushPayload } from '../../../shared/types.ts'
+import { requestStillAuthorized } from '../auth.ts'
 import { withPendingPerms } from '../permission.ts'
 import { HttpError, readJsonBody, type Ctx } from '../router.ts'
 
@@ -88,6 +89,8 @@ export async function pushSubscribe(ctx: Ctx): Promise<{ ok: true; deviceCount: 
     // ★ Notification language = this request's language (the phone UI's language / `?lang=` in `serve.ts`)
     lang: currentLang(),
   }
+  // (revoked while the request was read: nothing would be sent to it, and the file would keep it)
+  if (!requestStillAuthorized(ctx.req)) throw new HttpError(403, t('この端末は失効しています', 'This phone has been revoked.'))
   const deviceCount = await orExplain(() => addSubscription(sub))
   console.log(t(`[push] 購読を登録しました device=${sub.deviceId} 合計=${deviceCount}`, `[push] Registered a subscription device=${sub.deviceId} total=${deviceCount}`))
   return { ok: true, deviceCount }

@@ -53,6 +53,7 @@ import { NewSession } from './ui/NewSession.tsx'
 import { startHosts } from './ui/newSession.ts'
 import { SessionList } from './ui/SessionList.tsx'
 import { peerHosts, peerPcOf } from './ui/teamPeer.ts'
+import { teamPcs } from './ui/teamCreate.ts'
 import { Thread } from './ui/Thread.tsx'
 import { UpdateBanner } from './ui/UpdateBanner.tsx'
 import { syncEndpointStates, syncSubscriptions } from './ui/endpointStates.ts'
@@ -887,7 +888,9 @@ function App() {
      */
     const ownerState = owner ?? all.find((s) => s.endpoint.id === (permEndpoint ?? autoEndpoint))
     // ★ Teams across PCs (docs/TEAM.md §12 / beta): this PC as another knows it, and the PCs that may host members
-    const hereView = { endpointId: transport.endpoint.id, machine: ownerState?.machine, relay: transport.endpoint.relay, features: ownerState?.features }
+    // (by its endpoint when the session itself is in no list any more: the PC is the same one)
+    const herePc = ownerState ?? all.find((s) => s.endpoint.id === transport.endpoint.id)
+    const hereView = { endpointId: transport.endpoint.id, machine: herePc?.machine, relay: transport.endpoint.relay, features: herePc?.features }
     const leadPc = peerPcOf(hereView)
     const hosts =
       // ★ A lead (add members), or a session in no team (make one with them / §12.7); never a member
@@ -920,6 +923,17 @@ function App() {
          *    ⇒ It shows up once recorded, so trading it for the holes above was judged better.
          */
         key={`${transport.endpoint.id}:${openSessionId}`}
+        teamPcs={teamPcs(
+          transport.endpoint.id,
+          openSessionId,
+          all.flatMap((st) => {
+            const tr = transports.find((x) => x.endpoint.id === st.endpoint.id)
+            return tr
+              ? [{ endpointId: st.endpoint.id, label: st.endpoint.label, machine: st.machine, relay: st.endpoint.relay, features: st.features, sessions: st.sessions, error: st.error, offline: st.offline, transport: tr }]
+              : []
+          }),
+        )}
+        onRefreshPc={(id) => refresh(new Set([id]))}
         transport={transport}
         sessionId={openSessionId}
         session={session}

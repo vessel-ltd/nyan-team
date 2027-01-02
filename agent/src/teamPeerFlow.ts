@@ -26,6 +26,7 @@ import {
   teamById,
   type RemoteMember,
   type Team,
+  type TeamMember,
 } from './team.ts'
 import { endTeam, keepLeadReports, tellLeader } from './teamHooks.ts'
 import { BOOT_ID, cancelInvitesBy, dropExpiredInvites, logText, PEER_GONE_MS, peerGrant, peerRequest, releasePeer, takeSetUpBy, type PeerGrant } from './teamPeer.ts'
@@ -120,8 +121,29 @@ const adding = new Map<string, number>()
 export function addingFor(teamId: string, fp: string, delta: 1 | -1): void {
   const k = `${teamId}/${fp}`
   const n = (adding.get(k) ?? 0) + delta
-  if (n <= 0) adding.delete(k)
-  else adding.set(k, n)
+  if (n <= 0) {
+    adding.delete(k)
+    leftEarly.delete(k)
+  } else adding.set(k, n)
+}
+
+/**
+ * ★★ Members that left on their PC before the team here had them: that PC took them in and said so, and the answer of
+ *    another PC is still awaited (codex review, blocker: the `left` was answered 404 — "nothing of it here" — and the
+ *    team was then made from the earlier answer, short of them). Asked right before the team is made or grows.
+ * ⚠️ Kept only while the add is on its way (`addingFor`); names are never given twice, so an old one matches nothing.
+ */
+const leftEarly = new Map<string, Set<string>>()
+export function noteLeftEarly(teamId: string, fp: string, name: string): void {
+  const k = `${teamId}/${fp}`
+  if (!adding.has(k)) return
+  const set = leftEarly.get(k) ?? new Set<string>()
+  // (a team has 8 members at most: more names than a few adds could ask for are noise)
+  if (set.size < 64) leftEarly.set(k, set.add(name))
+}
+export function leftEarlyOf(teamId: string, fp: string, names: readonly string[]): boolean {
+  const set = leftEarly.get(`${teamId}/${fp}`)
+  return set !== undefined && names.some((n) => set.has(n))
 }
 
 /**
@@ -389,6 +411,33 @@ export function startPeerTimers(): void {
   setInterval(() => void peerCheckNow().catch(() => undefined), PEER_CHECK_MS).unref()
 }
 
+/** ★ A: members on this PC leave because the phone that picked them was revoked (the lead is told once) */
+function localOut(team: Team, list: readonly TeamMember[]): number {
+  const out: string[] = []
+  let disbanded = false
+  for (const m of list) {
+    // ⚠️ Only while the session is still this team's member
+    if (membershipOf(m.sessionId)?.member !== m) continue
+    const r = removeMember(m.sessionId)
+    if (!r) continue
+    out.push(m.name)
+    disbanded = r.disbanded
+  }
+  if (out.length === 0) return 0
+  console.log(`[team] members removed team=${team.id} ${out.join(',')} (the phone that picked them was revoked)${disbanded ? ' — team ended' : ''}`)
+  if (disbanded) keepLeadReports(team)
+  const names = out.join(' ')
+  void tellLeader(
+    team,
+    disbanded
+      ? t(`[nyan-team] ${names} がチームから外れました（それを選んだスマホが失効した）。メンバーがいなくなったのでチームは解散しました`, `[nyan-team] ${names} left the team (the phone that picked them was revoked); with no member left, the team was disbanded`)
+      : t(`[nyan-team] ${names} がチームから外れました（それを選んだスマホが失効した）。もう頼まないでください`, `[nyan-team] ${names} left the team (the phone that picked them was revoked). Do not send them more work`),
+    undefined,
+    { final: disbanded, waitForStopped: true },
+  )
+  return out.length
+}
+
 /**
  * ★★ A phone was revoked: end every cross-PC member it set up (2026-12-08 security review).
  *   B: its invites are cancelled and the members hosted through them leave (the lead's PC is told and loses its way in).
@@ -400,10 +449,12 @@ export function startPeerTimers(): void {
 export function endPeerLinksSetUpBy(device: string): { invites: number; members: number } {
   let members = 0
   const invites = cancelInvitesBy(device)
-  const remoteByTeam = new Map<Team, RemoteMember[]>()
+  /** Per team and PC (the lead is told which PC they were on) */
+  const remoteOn = new Map<string, { team: Team; list: RemoteMember[] }>()
+  const localByTeam = new Map<Team, TeamMember[]>()
   for (const what of takeSetUpBy(device)) {
     try {
-      const m = /^(hosted|remote):([^/]+)\/(.+)$/.exec(what)
+      const m = /^(hosted|remote|local):([^/]+)\/(.+)$/.exec(what)
       if (!m) continue
       const team = teamById(m[2]!)
       if (!team) continue
@@ -418,15 +469,30 @@ export function endPeerLinksSetUpBy(device: string): { invites: number; members:
         continue
       }
       if (peerLed(team)) continue
+      // ★ A member on this PC, picked on that phone when it made the team (§12.8): out too, its delegation with it
+      if (m[1] === 'local') {
+        const member = team.members.find((x) => x.name === m[3])
+        if (member) localByTeam.set(team, [...(localByTeam.get(team) ?? []), member])
+        continue
+      }
       const member = (team.remote ?? []).find((x) => x.name === m[3])
-      if (member) remoteByTeam.set(team, [...(remoteByTeam.get(team) ?? []), member])
+      if (!member) continue
+      const k = `${team.id}/${member.peer}`
+      remoteOn.set(k, { team, list: [...(remoteOn.get(k)?.list ?? []), member] })
     } catch (err) {
       console.log(`[team] could not end a link set up by a revoked phone (${what}): ${logText(err)}`)
     }
   }
-  for (const [team, list] of remoteByTeam) {
+  for (const [team, list] of localByTeam) {
     try {
-      // ★ Not quietly: the member's PC is told to let them go (`remoteRemoved`); the lead is told once
+      members += localOut(team, list)
+    } catch (err) {
+      console.log(`[team] could not take out what a revoked phone picked (team ${team.id}): ${logText(err)}`)
+    }
+  }
+  for (const { team, list } of remoteOn.values()) {
+    try {
+      // ★ Not quietly: the member's PC is told to let them go (`remoteRemoved`); the lead is told once per PC
       remoteLeft(team, list, 'それを足したスマホが失効した', 'the phone that added them was revoked', false)
       members += list.length
     } catch (err) {

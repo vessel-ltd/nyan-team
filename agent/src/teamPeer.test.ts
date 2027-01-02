@@ -885,8 +885,8 @@ test('★★ A card cut short here cannot be answered by the lead: approveRemote
 test('★★ A: the join answer’s delegation time is re-written here; titles are fenced (2026-12-08 security review)', async () => {
   const { readFileSync } = await import('node:fs')
   const src = readFileSync(new URL('./routes/teamPeer.ts', import.meta.url), 'utf8')
-  assert.match(src, /const delegated = Number\.isFinite\(untilMs\) \? new Date\(untilMs\)\.toISOString\(\) : undefined/)
-  assert.match(src, /if \(titleLines\.length > 0\) lines\.push\(fromPeerPC\(p\.machine, titleLines\.join\('\\n'\)\)\)/)
+  assert.match(src, /const approvalsUntil = Number\.isFinite\(untilMs\) \? new Date\(untilMs\)\.toISOString\(\) : undefined/)
+  assert.match(src, /if \(named\.length > 0\) lines\.push\(fromPeerPC\(p\.machine, named\.join\('\\n'\)\)\)/)
 })
 
 test('★★ revoking a phone ends the cross-PC members it set up, and only those (2026-12-08 security review, round 1: per member)', async (t) => {
@@ -931,7 +931,13 @@ test('★★ revoking a phone ends the cross-PC members it set up, and only thos
 test('★★ deviceRevoke runs the cleanup with the same fingerprint the phone’s connection carries; joins check the phone at the end', async () => {
   const { readFileSync } = await import('node:fs')
   const src = readFileSync(new URL('./routes/devices.ts', import.meta.url), 'utf8')
-  assert.match(src, /const fp = await fingerprint\(fromBase64Url\(key\)\)\n\s+const auto = await endAutoApproveSetBy\(fp\)/)
+  // ★ All of it starts the moment the phone is out (`onOut`), nothing waits for the save
+  assert.match(src, /await revokeDevice\(key, \(\) => \{[\s\S]{0,300}?subsEnd = removeSubscriptionsFor\(fp\)[\s\S]{0,200}?endPeerLinksSetUpBy\(fp\)/)
+  // ★ The members' titles are taken by name before the wait for an agy member (one can leave during it)
+  const made = readFileSync(new URL('./routes/teamPeer.ts', import.meta.url), 'utf8').split('async function madeFromPhone')[1]!
+  assert.ok(made.indexOf('const titleOf = new Map(') > 0 && made.indexOf('const titleOf = new Map(') < made.indexOf('untilNextSecondMs('))
+  assert.doesNotMatch(made.slice(made.indexOf('untilNextSecondMs(')), /titles\[/)
+  assert.match(src, /fp = await fingerprint\(fromBase64Url\(key\)\)[\s\S]{0,300}?await revokeDevice\(key, \(\) => \{[\s\S]{0,200}?autoEnds = endAutoApproveSetBy\(fp\)/)
   assert.match(src, /const links = endPeerLinksSetUpBy\(fp\)/)
   const routes = readFileSync(new URL('./routes/teamPeer.ts', import.meta.url), 'utf8')
   assert.match(routes, /for \(const m of members\) noteSetUpBy\(`remote:\$\{team\.id\}\/\$\{m\.name\}`, ctx\.identity\.via === 'device' \? ctx\.identity\.deviceId : undefined\)/)
@@ -939,8 +945,9 @@ test('★★ deviceRevoke runs the cleanup with the same fingerprint the phone�
   // ★ round 1: a revocation while the join was on its way (the claimed invite / B's answer) is seen before it takes effect
   assert.match(routes, /device, stillAllowed: \(\) => requestStillAuthorized\(ctx\.req\)/)
   assert.match(routes, /if \(inv\.stillAllowed && !inv\.stillAllowed\(\)\) throw new HttpError\(403[^\n]*\n(\s*\/\/[^\n]*\n)*\s+const baseline = grantBaseline/)
-  assert.match(routes, /if \(!requestStillAuthorized\(ctx\.req\)\) \{\n\s+await rollback\(\)[\s\S]{0,400}?\n\s+\}\n\s+const team = members\.length === names\.length \? plan\.commit\(members\) : undefined/)
-  assert.match(routes, /commit: \(members\) => \(teamById\(team\.id\) === team && addRemoteMembers\(team, members\) \? team : undefined\)/)
+  // adding to a team, then making one (the latter also runs for real: teamCreatePhone.test.ts)
+  assert.match(routes, /if \(!requestStillAuthorized\(ctx\.req\)\) \{\n\s+await letGo\(g, team\.id, names\)[\s\S]{0,500}?\n    \}\n(\s*\/\/[^\n]*\n)*\s+if \(j\.members\.length !== names\.length \|\| leftEarlyOf\(team\.id, p\.fp, names\) \|\| teamById\(team\.id\) !== team \|\| !addRemoteMembers\(team, j\.members\)\)/)
+  assert.match(routes, /if \(!requestStillAuthorized\(ctx\.req\)\) \{\n\s+await undo\([^\n]*\n[^\n]*\n    \}\n(\s*\/\/[^\n]*\n)*\s+let team: Team \| undefined/)
 })
 
 test('★★ a member PC’s limits are rebuilt: only numbers in range and re-written times reach the CLI (round 1)', async () => {

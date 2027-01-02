@@ -160,6 +160,8 @@ test('★★★ feature flags correspond to the endpoints actually registered', 
     uploads: '/uploads',
     // ★ The phone's team controls (2026-11-29 / the other two are pinned by teamPhone.test.ts)
     'team-controls': '/sessions/x/team/disband',
+    // ★ A team made on one screen of the phone (2027-01-02)
+    'team-create': '/sessions/x/team/create',
     // ★ Usage limit lines (2026-12-01): drawn with POST; read in `GET /usage`
     'usage-limit': '/usage/limit',
     'sign-in-link': '/permission/sign-in',

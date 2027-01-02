@@ -308,6 +308,28 @@ test('★ status: a reachable Claude member is reached with nyan team send like 
   assert.match(warn, /no nyan hooks|nyan のフックが無い/)
 })
 
+test('★ status: until when the lead may answer approvals is said for each PC (Vikunja #15)', () => {
+  const now = Date.parse('2027-01-02T00:00:00Z')
+  const far = (name, machine, approvalsUntil) => ({ name, machine, tool: 'codex', account: '.codex', status: 'idle', title: 't', ...(approvalsUntil ? { approvalsUntil } : {}) })
+  const here = { name: 'm1', tool: 'codex', account: '.codex', status: 'idle', title: 't' }
+  const head = (s) => formatStatus({ id: 'tm1', createdAt: 'x', leader: { sessionId: 's', account: '.claude-r' }, ...s }, now).split('\n').filter((l) => /approval|承認/.test(l))
+  const until = '2027-01-02T03:00:00.000Z'
+  const lines = head({ approvals: { active: true, until }, members: [here, far('m2', 'pc-b', until), far('m3', 'pc-b', until), far('m4', 'pc-c'), far('m5', 'pc-d', '2027-01-01T03:00:00.000Z')] })
+  assert.equal(lines.length, 4, 'one line per PC')
+  assert.match(lines[0], /^⚡.*(this PC|この PC).*03:00/)
+  assert.match(lines[1], /^⚡.*pc-b.*03:00/)
+  assert.match(lines[2], /^(?!⚡).*pc-c/)
+  assert.match(lines[3], /^(?!⚡).*pc-d.*(ended|切れて)/)
+  // ⚠️ Two PCs of one name are two lines
+  assert.equal(head({ members: [far('m1', 'pc-b', until), far('m2', 'pc-b', '2027-01-02T05:00:00.000Z')] }).length, 2)
+  // nobody on this PC ⇒ nothing said of it; a team on one PC reads as before
+  assert.equal(head({ members: [far('m1', 'pc-b', until)] }).length, 1)
+  assert.match(head({ members: [here, far('m2', 'pc-b', until)] })[0], /human answers.*this PC|この PC のメンバーの承認は人/)
+  assert.equal(head({ members: [here] }).length, 0)
+  assert.equal(head({ approvals: { active: true, until }, members: [far('m2', 'pc-b')] }).length, 1, 'the members here have left')
+  assert.doesNotMatch(head({ approvals: { active: true, until }, members: [here] })[0], /this PC|この PC/)
+})
+
 test('★★ --file is judged on the file actually opened: a link, a FIFO, a folder or too much is refused, never waited on (codex review ② r2 #3)', async () => {
   const { readPlainFile, MAX_FILE_BYTES } = await import('./team.mjs')
   const { mkdtempSync, writeFileSync, symlinkSync, mkdirSync, rmSync } = await import('node:fs')

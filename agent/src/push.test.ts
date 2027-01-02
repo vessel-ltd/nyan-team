@@ -17,6 +17,8 @@ import {
   validateSubscription,
   type StoredSubscription,
 } from './push.ts'
+import { issueOneTime, loadDevices, registerDevice, revokeDevice } from './devices.ts'
+import { exportPublicKey, fingerprint, generateDeviceKey, toBase64Url } from '../../shared/crypto.ts'
 
 // ★ the default is `device` (device-key identity = one browser). Tests about "cleaning up the same browser's old subscriptions" use this.
 //   ⚠️ tailnet (source IP) identities are checked separately below (must not be collapsed / codex round 14, medium #2)
@@ -28,6 +30,14 @@ const sub = (endpoint: string, deviceId: string, createdAt: string, via = 'devic
   createdAt,
   via,
 })
+
+/** ★ A registered phone in this test's state directory: its fingerprint (only those are sent to) */
+async function phone(): Promise<{ key: string; raw: Uint8Array; fp: string }> {
+  await loadDevices()
+  const raw = await exportPublicKey((await generateDeviceKey()).publicKey)
+  assert.equal((await registerDevice(raw, 'phone', issueOneTime().token)).ok, true)
+  return { key: toBase64Url(raw), raw, fp: await fingerprint(raw) }
+}
 
 test('★ newestPerDevice: keep only the newest subscription per device (prevents double notifications)', () => {
   // each machine's agent serves the PWA, so there are several URLs. Installing from two origins
@@ -339,6 +349,46 @@ test('★★ the default subject is a shape push services accept (if this breaks
   }
 })
 
+test('★★ a revoked phone gets nothing from that moment, whatever is left in the subscription file; paired again it does', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nyan-remote-revoked-'))
+  const prev = process.env.NYAN_REMOTE_STATE_DIR
+  process.env.NYAN_REMOTE_STATE_DIR = dir
+  resetVapidCacheForTest()
+  resetFailuresForTest()
+  try {
+    const [a, b] = [await phone(), await phone()]
+    await ensureVapid()
+    await addSubscription(sub('https://fcm.googleapis.com/x/a', a.fp, '2026-08-21T10:00:00.000Z'))
+    await addSubscription(sub('https://fcm.googleapis.com/x/b', b.fp, '2026-08-21T10:00:00.000Z'))
+    // (a tailnet subscription is in no registry)
+    await addSubscription(sub('https://fcm.googleapis.com/x/t', '100.64.0.5', '2026-08-21T10:00:00.000Z', 'tailscale'))
+    const reached = async (): Promise<string[]> => {
+      const to: string[] = []
+      await sendToAll({ title: 't', body: 'b' }, async (s) => void to.push(s.endpoint.slice(-1)))
+      return to.sort()
+    }
+    assert.deepEqual(await reached(), ['a', 'b', 't'])
+    // ★ Its subscription is still in the file (not removed yet, or it could not be written), and still after a restart
+    assert.equal((await revokeDevice(a.key)).ok, true)
+    assert.equal((await listSubscriptions()).length, 3)
+    assert.deepEqual(await reached(), ['b', 't'])
+    await loadDevices()
+    assert.deepEqual(await reached(), ['b', 't'])
+    // ★ Paired again with the same key: the subscription that stayed works (the phone sees it is there and sends no new one)
+    assert.equal((await registerDevice(a.raw, 'phone', issueOneTime().token)).ok, true)
+    assert.deepEqual(await reached(), ['a', 'b', 't'])
+    // ⚠️ A device list that cannot be read silences nobody
+    await writeFile(join(dir, 'devices.json'), '{')
+    await loadDevices()
+    assert.deepEqual(await reached(), ['a', 'b', 't'])
+  } finally {
+    if (prev === undefined) delete process.env.NYAN_REMOTE_STATE_DIR
+    else process.env.NYAN_REMOTE_STATE_DIR = prev
+    resetVapidCacheForTest()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('★★ a 403 does not delete the subscription and is kept as "not delivered" (so it can be noticed)', async () => {
   // ⚠️⚠️ 2026-08-21: 171 failures over 3 days to the iPhone went unnoticed.
   //    404/410 delete the subscription so they are noticeable, but **403 does not**, so the screen stays "enabled".
@@ -349,10 +399,12 @@ test('★★ a 403 does not delete the subscription and is kept as "not delivere
   resetVapidCacheForTest()
   resetFailuresForTest()
   try {
+    const dev_a = (await phone()).fp
+    const dev_b = (await phone()).fp
     // ★ subscriptions always come after the key (subscriptions without a key are deleted as "key lost" / 2026-09-24)
     await ensureVapid()
-    await addSubscription(sub('https://fcm.googleapis.com/x/a', 'dev-a', '2026-08-21T10:00:00.000Z'))
-    await addSubscription(sub('https://fcm.googleapis.com/x/b', 'dev-b', '2026-08-21T10:00:00.000Z'))
+    await addSubscription(sub('https://fcm.googleapis.com/x/a', dev_a, '2026-08-21T10:00:00.000Z'))
+    await addSubscription(sub('https://fcm.googleapis.com/x/b', dev_b, '2026-08-21T10:00:00.000Z'))
 
     // only dev-a gets 403, dev-b succeeds
     const r = await sendToAll({ title: 't', body: 'b' }, async (s) => {
@@ -364,15 +416,15 @@ test('★★ a 403 does not delete the subscription and is kept as "not delivere
     // ★ the subscription is not deleted (deleting it would be unrecoverable)
     assert.equal((await listSubscriptions()).length, 2)
 
-    const bad = await lastFailureForDevice('dev-a')
+    const bad = await lastFailureForDevice(dev_a)
     assert.equal(bad?.status, 403)
     assert.ok(bad && !Number.isNaN(Date.parse(bad.at)), `at is not a timestamp: ${bad?.at}`)
     // ⚠️ do not make a device that did not fail look broken
-    assert.equal(await lastFailureForDevice('dev-b'), undefined)
+    assert.equal(await lastFailureForDevice(dev_b), undefined)
 
     // ★ cleared once it recovers (showing it forever hides real failures)
     await sendToAll({ title: 't', body: 'b' }, async () => undefined)
-    assert.equal(await lastFailureForDevice('dev-a'), undefined)
+    assert.equal(await lastFailureForDevice(dev_a), undefined)
   } finally {
     resetFailuresForTest()
     resetVapidCacheForTest()
@@ -389,16 +441,17 @@ test('★ a 404 deletes the subscription (treated differently from 403)', async 
   resetVapidCacheForTest()
   resetFailuresForTest()
   try {
+    const dev_a = (await phone()).fp
     // ★ subscriptions always come after the key (subscriptions without a key are deleted as "key lost" / 2026-09-24)
     await ensureVapid()
-    await addSubscription(sub('https://fcm.googleapis.com/x/a', 'dev-a', '2026-08-21T10:00:00.000Z'))
+    await addSubscription(sub('https://fcm.googleapis.com/x/a', dev_a, '2026-08-21T10:00:00.000Z'))
     const r = await sendToAll({ title: 't', body: 'b' }, async () => {
       throw Object.assign(new Error('gone'), { statusCode: 410 })
     })
     assert.deepEqual(r, { sent: 0, pruned: 1, failed: 0 })
     assert.equal((await listSubscriptions()).length, 0)
     // no warning is kept for a deleted subscription
-    assert.equal(await lastFailureForDevice('dev-a'), undefined)
+    assert.equal(await lastFailureForDevice(dev_a), undefined)
   } finally {
     resetFailuresForTest()
     resetVapidCacheForTest()
@@ -460,11 +513,15 @@ test('★★★★ send in each subscription\'s language (only the body\'s fixed
   resetVapidCacheForTest()
   resetFailuresForTest()
   try {
-    await addSubscription({ ...sub('https://fcm.googleapis.com/x/ja', 'dev-ja', '2026-09-23T10:00:00.000Z'), lang: 'ja' })
-    await addSubscription({ ...sub('https://fcm.googleapis.com/x/en', 'dev-en', '2026-09-23T10:00:00.000Z'), lang: 'en' })
-    await addSubscription({ ...sub('https://fcm.googleapis.com/x/old', 'dev-old', '2026-09-23T10:00:00.000Z') })
+    const dev_ja = (await phone()).fp
+    const dev_en = (await phone()).fp
+    const dev_old = (await phone()).fp
+    const dev_bad = (await phone()).fp
+    await addSubscription({ ...sub('https://fcm.googleapis.com/x/ja', dev_ja, '2026-09-23T10:00:00.000Z'), lang: 'ja' })
+    await addSubscription({ ...sub('https://fcm.googleapis.com/x/en', dev_en, '2026-09-23T10:00:00.000Z'), lang: 'en' })
+    await addSubscription({ ...sub('https://fcm.googleapis.com/x/old', dev_old, '2026-09-23T10:00:00.000Z') })
     await addSubscription({
-      ...sub('https://fcm.googleapis.com/x/bad', 'dev-bad', '2026-09-23T10:00:00.000Z'),
+      ...sub('https://fcm.googleapis.com/x/bad', dev_bad, '2026-09-23T10:00:00.000Z'),
       lang: 'fr' as never,
     })
     const got: Record<string, { title: string; body: string }> = {}

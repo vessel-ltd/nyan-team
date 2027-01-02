@@ -17,6 +17,7 @@ import { asLang, localizeNotificationBody, t, type Lang } from '../../shared/i18
 import { reasonText } from './reasons.ts'
 import webpush from 'web-push'
 import type { PushFailure, PushPayload } from '../../shared/types.ts'
+import { isRegisteredPhone } from './devices.ts'
 import { readJsonFile, statePath, writeJson } from './state.ts'
 
 const VAPID_FILE = 'vapid.json'
@@ -673,6 +674,11 @@ export async function sendToAll(
   }
   const send = async (s: StoredSubscription): Promise<void> => {
     {
+      // ★★ Only to a phone that is registered now. The registry says who is, not the subscription file: a revoked phone's
+      //   subscription can still be there (being removed, could not be written, or saved by a request that was on its way)
+      //   and a notification carries a session's title (codex and agy review 2027-01-02)
+      //   ⚠️ Only a device key names one phone in the registry (`via`): a tailnet subscription is not in it
+      if (oneBrowserPerDevice(s) && !(await isRegisteredPhone(s.deviceId))) return
       if (guard && !guard()) return
       try {
         if (sender) {

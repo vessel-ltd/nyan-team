@@ -121,6 +121,17 @@ export interface TeamAddPeersBody {
   create?: true
 }
 
+/** ★ A team picked on one screen of the phone (`team-create` / docs/TEAM.md §12.8) */
+export interface TeamCreateBody {
+  /** An id made up here (`ui/teamPeer.ts` `newTeamId`): the other PCs' invites name it too */
+  team: string
+  /** Sessions on the lead's own PC */
+  members: string[]
+  /** The person's choice for `members` only (each other PC has its own in its invite) */
+  approvals?: '3h' | '24h'
+  peers?: { peer: PeerPc; invite: string; sessions: string[] }[]
+}
+
 export interface Transport {
   readonly endpoint: AgentEndpoint
   health(): Promise<AgentHealth>
@@ -204,6 +215,8 @@ export interface Transport {
   peerInviteCancel(invite: string): Promise<{ ok: boolean }>
   /** ★ On the **lead's PC**: the invited sessions on that PC join the team this session leads (or a new one: `create`) */
   teamAddPeers(sessionId: string, body: TeamAddPeersBody): Promise<{ ok: boolean; members: string[]; told?: boolean }>
+  /** ★ Make this session (in no team) the lead of a team with sessions here and on other PCs: all of them, or no team */
+  teamCreate(sessionId: string, body: TeamCreateBody): Promise<{ ok: boolean; members: string[]; told?: boolean }>
   /** Start an SSE subscription and return an unsubscribe function */
   subscribe(on: (event: AgentEvent) => void): () => void
   /** ★ Whether the state-signal line is alive now (⚠️ `false` if unknown / `Wire.eventsLive`) */

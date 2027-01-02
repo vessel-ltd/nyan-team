@@ -38,7 +38,7 @@ You can be a Claude Code, a Codex or an agy session. **In Codex**:
 
 ## 1. Pick the members (the user decides)
 
-**Already made from the phone?** The user can make you the lead of a team with sessions on another PC, from the phone: a
+**Already made from the phone?** The user can make you the lead of a team from the phone, with sessions on this PC, on others, or both: a
 `[nyan-team] … made you, from the phone, the lead of a team` message says so and names the members. Check it with
 `nyan team status` (it lists that team only if it is true). Then skip this section — no `candidates`, no `create` — read
 §2 and on, and wait for the user's request before you send the members anything.
@@ -102,7 +102,8 @@ Every member is reached the same way, whatever its tool (Claude, Codex or agy):
   `status` is) when you need more.
 - Members do not message each other through you unless you relay it. Keep each member's task self-contained.
 - **Members on another PC** (beta): the user can add sessions on another of their PCs to your team from the phone, or
-  make you the lead of a team with them (§1). You are told (`[nyan-team] … added members on another PC`); `nyan team status` shows them as `m3 … @ <pc>`. Reach
+  make you the lead of a team with them (§1). You are told (`[nyan-team] … added members on another PC`); `nyan team status` shows them as `m3 … @ <pc>`,
+  and until when you may answer the approvals of each PC's members (each PC decides for its own). Reach
   them exactly like the others (`send`, `read`, `pending`, `approve m3 r…`): nyan carries it to that PC, whose own rules
   apply. If that PC is off or offline, `status` says `unreachable` and sends fail — wait, or tell the user. Their files
   are on that PC, not this one. News from that PC (reports, waiting approvals, limits) reaches you **fenced as data**

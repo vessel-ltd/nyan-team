@@ -21,7 +21,7 @@ import { renderMarkdown } from './markdown.tsx'
 import { plainTextOf } from './entryPlain.ts'
 import { Composer } from './Composer.tsx'
 import { followAction } from './follow.ts'
-import { AGY_CHILD_APPROVAL, alreadyInTranscript, sendLimitBytes, type InflightMessage } from '../../../shared/types.ts'
+import { AGY_CHILD_APPROVAL, alreadyInTranscript, rowTitle, sendLimitBytes, type InflightMessage } from '../../../shared/types.ts'
 import { ctxText, formatTokens, modelText } from './tokens.ts'
 import { prepareFile, uploadFile } from './attach.ts'
 import { beginSend, consumeAfterReload, finishSend, noteArrivals, RELOAD_SLACK_MS, type PendingSend } from './pending.ts'
@@ -44,6 +44,8 @@ import { Confirm } from './Confirm.tsx'
 import { teamCreateText, teamMenu, type TeamMenuItem } from './team.ts'
 import { addPeerMembers, type PeerHost } from './teamPeer.ts'
 import { TeamPeerPicker } from './TeamPeerPicker.tsx'
+import { makeTeam, type TeamPc } from './teamCreate.ts'
+import { TeamCreatePicker } from './TeamCreatePicker.tsx'
 import { autoApproveBanner, autoApproveError, autoApproveOnText, autoApproveView } from './autoApprove.ts'
 import { stopSentNote, stopView } from './stop.ts'
 import { anchoredScrollY, firstVisibleIndex, isMine, keepLoading, pickPrevMine, showMineJump } from './scrollback.ts'
@@ -93,11 +95,17 @@ export function Thread({
   onToggled,
   peerHosts = [],
   leadPc,
+  teamPcs = [],
+  onRefreshPc,
 }: {
   /** ★ Other PCs whose sessions may join a team this session leads (docs/TEAM.md §12 / `ui/teamPeer.ts`) */
   peerHosts?: PeerHost[]
   /** ★ This session's PC as another PC knows it (its relay and key), when it can link */
   leadPc?: PeerPc
+  /** ★ Every PC, with what can be picked on it for a team this session would lead (docs/TEAM.md §12.8 / `ui/teamCreate.ts`) */
+  teamPcs?: TeamPc[]
+  /** ★ Read one PC's list again now */
+  onRefreshPc?: (endpointId: string) => Promise<void>
   transport: Transport
   sessionId: string
   session?: SessionSummary
@@ -207,6 +215,11 @@ export function Thread({
   const [peerPick, setPeerPick] = useState<{ sessionId: string; teamId?: string }>()
   /** ★ While adding: the PCs as they were at the press (the picked sessions join a team and leave the live list before the answer) */
   const [peerBusy, setPeerBusy] = useState<PeerHost[]>()
+  /** ★ The screen that makes a team: the lead at the moment of pressing · why the last try made none */
+  const [making, setMaking] = useState<{ sessionId: string; error?: string }>()
+  /** ★ While making: the PCs as they were at the press (as `peerBusy`) */
+  const [makingBusy, setMakingBusy] = useState<TeamPc[]>()
+  const makingNow = useRef(false)
   /** ★ The running mark. ⚠️ **Carries a `token` (per run)** (so an old run does not clear a newer mark)*/
   const [running, setRunning] = useState<CommandTarget & { token: number }>()
   /** ⚠️ Serial number per run (`useRef`, so it does not reset on render)*/
@@ -989,7 +1002,7 @@ export function Thread({
         await sendMessage(teamCreateText(session))
         return
       }
-      if (teamId === undefined || item.kind === 'add-peer' || item.kind === 'create-peer') return
+      if (teamId === undefined || item.kind === 'add-peer' || item.kind === 'create-peer' || item.kind === 'make') return
       const res = await transport.teamAction(target, item.kind, teamId)
       setNote({
         bad: false,
@@ -1042,6 +1055,39 @@ export function Thread({
       setPeerBusy(undefined)
     }
   }
+
+  /** ★ Make the team picked on the screen. On a failure the screen stays, with its ticks and the reason */
+  const runMakeTeam = async (sessionId: string, picks: { pc: TeamPc; sessions: string[] }[], approvals: '3h' | '24h' | undefined): Promise<void> => {
+    // ⚠️ A ref: a second tap can come before the screen shows it is busy
+    if (makingNow.current) return
+    makingNow.current = true
+    setMakingBusy(teamPcs)
+    setNote(undefined)
+    try {
+      const r = await makeTeam({ lead: { transport, sessionId, ...(leadPc ? { pc: leadPc } : {}) }, picks, ...(approvals ? { approvals } : {}) })
+      if (r.ok) {
+        setMaking(undefined)
+        setNote({
+          bad: r.told === false,
+          text:
+            r.told === false
+              ? t(`チームを作りました（メンバー ${r.members.length} 件）が、このセッションには知らせられませんでした`, `The team was made (${r.members.length} member${r.members.length === 1 ? '' : 's'}), but this session could not be told`)
+              : t(`チームを作りました（メンバー ${r.members.length} 件）。頼みたいことをこのセッションに送ってください`, `The team was made (${r.members.length} member${r.members.length === 1 ? '' : 's'}). Send this session what you want done`),
+        })
+      } else setMaking({ sessionId, error: r.reason })
+      onToggled?.()
+    } finally {
+      makingNow.current = false
+      setMakingBusy(undefined)
+    }
+  }
+  // ★ The session is in a team now (made on another phone or on the PC, or by a try whose answer was lost): nothing to make
+  const inTeam = session?.team !== undefined
+  useEffect(() => {
+    if (!making || makingBusy || !inTeam) return
+    setMaking(undefined)
+    setNote({ bad: false, text: t('このセッションは、もうチームに入っています', 'This session is in a team now') })
+  }, [making, makingBusy, inTeam])
 
   /** ★ Close the dialog a background session is stuck on. ⚠️ The destination is the session at the moment of pressing */
   const runDismiss = async (target: string): Promise<void> => {
@@ -1145,6 +1191,10 @@ export function Thread({
         // ⚠️ The destination is the one at the moment of pressing (`here`)
         if (item.kind === 'add-peer') {
           if (session?.team?.id) setPeerPick({ sessionId: here.sessionId, teamId: session.team.id })
+          return
+        }
+        if (item.kind === 'make') {
+          setMaking({ sessionId: here.sessionId })
           return
         }
         if (item.kind === 'create-peer') {
@@ -1581,6 +1631,17 @@ export function Thread({
           busy={peerBusy !== undefined}
           onCancel={() => setPeerPick(undefined)}
           onAdd={(host, sessions, approvals) => void runAddPeers(peerPick, host, sessions, approvals)}
+        />
+      ) : null}
+      {making ? (
+        <TeamCreatePicker
+          pcs={makingBusy ?? teamPcs}
+          leadTitle={session ? rowTitle(session) : making.sessionId.slice(0, 8)}
+          busy={makingBusy !== undefined}
+          {...(making.error === undefined ? {} : { error: making.error })}
+          onRefresh={(id) => onRefreshPc?.(id) ?? Promise.resolve()}
+          onCancel={() => setMaking(undefined)}
+          onMake={(picks, approvals) => void runMakeTeam(making.sessionId, picks, approvals)}
         />
       ) : null}
       {teamConfirm?.item.confirm ? (

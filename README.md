@@ -89,8 +89,8 @@ agy updates the changelog. Use Codex first and save Claude's weekly quota for th
 - **The lead is the one that cannot hand itself over.** If the lead stops at its own plan limit, the team waits for its
   reset. Put the lead on the login with the most room, or set a cap on its profile: at its cap, the lead has every
   member hand over and then stops itself.
-- **Members on your other PCs (experimental).** From your phone, add Claude Code, Codex or agy sessions on another of
-  your PCs to the team (the phone must be paired with both PCs, and both must use a relay and run the current version:
+- **Members on your other PCs (experimental).** From your phone, pick Claude Code, Codex or agy sessions on this PC
+  and on your others on one screen to make a team, or add ones on another PC later (the phone must be paired with both PCs, and both must use a relay and run the current version:
   `nyan update`). The lead reaches them the same way; that PC's own rules apply, and their files stay on that PC. If
   that PC goes offline, the lead is told, and after about 3 minutes its members are dropped from the team;
   restarting the lead PC's agent ends the team, and restarting a member PC's agent drops its members. On the free relay, the link takes one of the 3 phone slots on each of

@@ -2417,6 +2417,89 @@ input.urlinput {
   font-size: 0.8rem;
 }
 
+/* ★ The screen that makes a team (`ui/TeamCreatePicker.tsx`): one block per PC */
+.teampc {
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.teampcname {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.teampchere {
+  color: var(--dim);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.teampcwhy {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  margin: 0;
+  color: var(--dim);
+  font-size: 0.86rem;
+}
+
+.teampcwhy > span {
+  min-width: 0;
+}
+
+.teampcwhy > button {
+  flex: none;
+  min-height: 36px;
+}
+
+.teampc + .confirmnote {
+  margin-top: 10px;
+}
+
+.peerpickappr > legend {
+  float: left;
+  padding: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+/* ★ The list can be long: the buttons, and why it failed, stay in view at its end */
+.teamfoot {
+  position: sticky;
+  bottom: -16px;
+  margin: 12px -16px -16px;
+  padding: 10px 16px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.teamfoot > .confirmbtns {
+  margin-top: 0;
+}
+
+.teamfoot > .teamerror {
+  max-height: 30vh;
+  margin: 0 0 10px;
+  overflow-y: auto;
+}
+
+/* ⚠️ One line per PC that said no */
+.teamerror {
+  margin: 10px 0 0;
+  color: var(--bad);
+  font-size: 0.86rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 /* ★ Camera feed (step 6-④ of ③). ⚠️ Too large takes over the screen, so cap it.
    ⚠️ Without `object-fit: cover` the edges are cut and the QR falls outside the frame (you can't tell why it won't read). */
 .scanview {

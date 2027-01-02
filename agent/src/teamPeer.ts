@@ -229,8 +229,8 @@ const invites = new Map<string, Invite>()
  * ★★ Which phone set up each cross-PC member (2026-12-08 security review). A phone admits another PC's key on its own
  *    (`/peer-invite`, adding members from another PC), so revoking that phone must end what it admitted: before, the
  *    other PC kept sending instructions, reading output and answering delegated approvals after the revocation.
- *    Keys: `hosted:<team>/<member>` (B: a member hosted for a lead PC) and `remote:<team>/<member>` (A: a member on
- *    another PC). ⚠️ Per member, one owner (round 1: per link, revoking phone A also ended members phone B added later).
+ *    Keys: `hosted:<team>/<member>` (B: a member hosted for a lead PC), `remote:<team>/<member>` (A: a member on
+ *    another PC) and `local:<team>/<member>` (A: a member here, picked on the phone that made the team / §12.8). ⚠️ Per member, one owner (round 1: per link, revoking phone A also ended members phone B added later).
  *    Member names are never reused within a team (`nextName`), so an entry left after its member went matches nothing.
  *    Memory only, like the grants themselves.
  */

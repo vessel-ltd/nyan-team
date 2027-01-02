@@ -853,3 +853,20 @@ test('★★ revocation round 1: an entry with no phone on it ends too; an "on" 
   const stored = JSON.parse(await readFile(join(process.env['NYAN_REMOTE_STATE_DIR']!, AUTO_APPROVE_FILE), 'utf8')) as { entries: Array<{ id: string }> }
   assert.deepEqual(stored.entries.map((e) => e.id), [OTHER], 'a restart would revive the revoked phone’s grant')
 })
+
+test('★★ revoking one phone leaves another phone’s "on" that is still saving; one of an unknown phone, and one of a session that ended, go (codex review)', async (t) => {
+  await withStateDir(t)
+  const { endAutoApproveSetBy, endSessionAutoApprove } = await import('./autoApprove.ts')
+  const on = (phone?: string) => setAutoApprove(SESSION, true, Date.now(), '3h', 'x', undefined, phone)
+  const stored = async () => (JSON.parse(await readFile(join(process.env['NYAN_REMOTE_STATE_DIR']!, AUTO_APPROVE_FILE), 'utf8')) as { entries: Array<{ device?: string }> }).entries.map((e) => e.device)
+  for (const [phone, ended, left] of [['phone-b', false, ['phone-b']], [undefined, false, []], ['phone-b', true, []]] as const) {
+    assert.equal((await on('phone-a')).ok, true)
+    const renewal = on(phone)
+    const end = ended ? endSessionAutoApprove(SESSION) : undefined
+    // (the entry is gone with the session already: the revocation is told of it only when it still stands)
+    const revoked = endAutoApproveSetBy('phone-a')
+    const again = ended ? endSessionAutoApprove(SESSION, 'phone-a') : undefined
+    await Promise.all([renewal, end, revoked, again])
+    assert.deepEqual([autoApproveFor(SESSION)?.device, await stored()], [left[0], [...left]], `${phone} ${ended}`)
+  }
+})

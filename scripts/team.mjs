@@ -386,13 +386,31 @@ export function parsePick(words) {
   return { ok: true, numbers, ...(approvals ? { approvals } : {}) }
 }
 
-export function formatStatus(s) {
+export function formatStatus(s, now = Date.now()) {
   const lines = [`team ${s.id}  (${t('作成', 'created')} ${s.createdAt})`]
-  if (s.approvals) {
+  // ★ Members on other PCs (docs/TEAM.md §12): each PC holds its own delegation, so each is said on its own line
+  const elsewhere = new Map()
+  // ⚠️ By the time too: two PCs can have the same name (codex review)
+  for (const m of s.members) if (m.machine) elsewhere.set(`${m.machine}\n${m.approvalsUntil ?? ''}`, { pc: m.machine, until: m.approvalsUntil })
+  const here = elsewhere.size > 0 ? t('この PC の', 'on this PC ') : ''
+  // (a team whose members here have all left still holds its own grant: nobody it is about)
+  if (s.approvals && (elsewhere.size === 0 || s.members.some((m) => !m.machine))) {
     lines.push(
       s.approvals.active
-        ? t(`⚡ メンバーの承認をリーダーが答えられます（${s.approvals.until} まで）`, `⚡ The leader may answer the members’ approvals (until ${s.approvals.until})`)
-        : t('承認の任せは切れています', 'The approvals delegation has ended'),
+        ? t(`⚡ ${here}メンバーの承認をリーダーが答えられます（${s.approvals.until} まで）`, `⚡ The leader may answer the approvals of the members ${here}(until ${s.approvals.until})`)
+        : t(`${here}メンバーの承認の任せは切れています`, `The approvals delegation for the members ${here}has ended`),
+    )
+  } else if (elsewhere.size > 0 && s.members.some((m) => !m.machine)) {
+    lines.push(t('この PC のメンバーの承認は人が答えます', 'The human answers the approvals of the members on this PC'))
+  }
+  for (const { pc, until } of elsewhere.values()) {
+    const name = oneLine(pc)
+    lines.push(
+      !until
+        ? t(`${name} のメンバーの承認は人が答えます`, `The human answers the approvals of the members on ${name}`)
+        : Date.parse(until) > now
+          ? t(`⚡ ${name} のメンバーの承認をリーダーが答えられます（${oneLine(until)} まで・その PC の時計）`, `⚡ The leader may answer the approvals of the members on ${name} (until ${oneLine(until)}, that PC’s clock)`)
+          : t(`${name} のメンバーの承認の任せは切れています（${oneLine(until)} まで・その PC の時計）`, `The approvals delegation for the members on ${name} has ended (it was until ${oneLine(until)}, that PC’s clock)`),
     )
   }
   if (s.leader?.limits) lines.push(`lead  ${toolName(s.leader.tool)} · ${s.leader.account}\n    ${t('上限', 'limits')}: ${formatLimits(s.leader)}`)
@@ -766,7 +784,7 @@ async function run(cmd, rest, sock, caller, given, out, err) {
         break
       case 'list':
         res = await call(sock, 'GET', '/team/list')
-        if (res.status === 200 && !json) return show(out, res.json.teams.length ? res.json.teams.map(formatStatus).join('\n\n') : t('チームはありません', 'No teams.'))
+        if (res.status === 200 && !json) return show(out, res.json.teams.length ? res.json.teams.map((x) => formatStatus(x)).join('\n\n') : t('チームはありません', 'No teams.'))
         break
       case 'send': {
         const [member, ...words] = pos

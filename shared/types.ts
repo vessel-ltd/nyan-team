@@ -156,6 +156,9 @@ export interface SessionSummary {
   }
 }
 
+/** ★ A team has at most this many members, on every PC together (the agent enforces it; the phone's screen stops there) */
+export const MAX_TEAM_MEMBERS = 8
+
 /** ★ A session's title where one is picked from several: says when nothing was sent to it yet (`unsent`) */
 export function rowTitle(s: Pick<SessionSummary, 'title' | 'unsent'>): string {
   return s.unsent ? t(`${s.title}（未送信）`, `${s.title} (empty)`) : s.title
@@ -419,6 +422,12 @@ export type AgentFeature =
    *   (the members' PC needs only `team-peer`)
    */
   | 'team-peer-create'
+  /**
+   * ★ A team made on one screen of the phone from sessions on this PC, on others, or both (2027-01-02 / docs/TEAM.md
+   *   §12.8): `POST /sessions/:id/team/create`. Always there (only members on another PC need `team-peer`).
+   *   ⚠️ No mark ⇒ the phone asks the session to run the skill, as before
+   */
+  | 'team-create'
   /**
    * ★ Usage limit lines per profile while it is in a team (2026-12-01 / `agent/src/usageLimits.ts`): `GET /usage`
    *   carries `limits` and `drawable`, and `POST /usage/limit` sets one profile's lines. ⚠️ No mark ⇒ no lines

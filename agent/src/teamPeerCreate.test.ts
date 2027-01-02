@@ -15,7 +15,7 @@ import { HttpError, type Ctx } from './router.ts'
 import { markTeam } from './routes/sessions.ts'
 import { bindLead } from './routes/team.ts'
 import { phoneTeamPeers } from './routes/teamPeer.ts'
-import { allTeams, createTeam, createTeamElsewhere, leadTaken, MAX_TEAM_MEMBERS, nextMemberNames, resetTeamsForTest, teamById, teamLedBy, type RemoteMember } from './team.ts'
+import { allTeams, createTeam, createTeamFromPhone, leadTaken, MAX_TEAM_MEMBERS, nextMemberNames, resetTeamsForTest, teamById, teamLedBy, type RemoteMember } from './team.ts'
 import { codexLeadQueued, endTeam, flushCodexLead, resetCodexLeadQueuesForTest, setCodexLeadDepsForTest, teamDeps } from './teamHooks.ts'
 import { endPeerLinksSetUpBy, resetJoinedForTest } from './teamPeerFlow.ts'
 import { BOOT_ID, peerGrant, peerOf, resetPeersForTest, setPeerSendForTest, type PeerRequest } from './teamPeer.ts'
@@ -282,17 +282,17 @@ test('★ the notice waiting for a busy Codex lead is dropped when the team was 
   }
 })
 
-test('★ createTeamElsewhere keeps the rules of every team', () => {
+test('★ createTeamFromPhone keeps the rules of every team', () => {
   const leader = { tool: 'codex' as const, sessionId: 'codex-0123456789abcdef-l', account: '.codex' }
   const m = (name: string): RemoteMember => ({ name, sessionId: `s-${name}`, tool: 'claude', account: '.claude', peer: 'f', machine: 'pc-b' })
   const many = Array.from({ length: MAX_TEAM_MEMBERS + 1 }, (_, i) => m(`m${i + 1}`))
-  assert.deepEqual(createTeamElsewhere(leader, ID, []), { ok: false, reason: 'no-members' })
-  assert.deepEqual(createTeamElsewhere(leader, ID, many), { ok: false, reason: 'too-many' })
-  assert.deepEqual(createTeamElsewhere(leader, ID, [m('m1'), m('m1')]), { ok: false, reason: 'duplicate-member' })
+  assert.deepEqual(createTeamFromPhone(leader, ID, undefined, []), { ok: false, reason: 'no-members' })
+  assert.deepEqual(createTeamFromPhone(leader, ID, undefined, many), { ok: false, reason: 'too-many' })
+  assert.deepEqual(createTeamFromPhone(leader, ID, undefined, [m('m1'), m('m1')]), { ok: false, reason: 'duplicate-member' })
   assert.equal(leadTaken(leader.sessionId), undefined)
-  assert.ok(createTeamElsewhere(leader, ID, [m('m1')]).ok)
+  assert.ok(createTeamFromPhone(leader, ID, undefined, [m('m1')]).ok)
   assert.equal(leadTaken(leader.sessionId), 'already-leading')
-  assert.deepEqual(createTeamElsewhere(leader, 'eeeeeeee', [m('m1')]), { ok: false, reason: 'already-leading' })
-  assert.deepEqual(createTeamElsewhere({ ...leader, sessionId: 'codex-0123456789abcdef-k' }, ID, [m('m1')]), { ok: false, reason: 'duplicate-member' }, 'an id in use')
+  assert.deepEqual(createTeamFromPhone(leader, 'eeeeeeee', undefined, [m('m1')]), { ok: false, reason: 'already-leading' })
+  assert.deepEqual(createTeamFromPhone({ ...leader, sessionId: 'codex-0123456789abcdef-k' }, ID, undefined, [m('m1')]), { ok: false, reason: 'duplicate-member' }, 'an id in use')
   assert.equal(allTeams().length, 1)
 })

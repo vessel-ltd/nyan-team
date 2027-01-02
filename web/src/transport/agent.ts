@@ -36,7 +36,7 @@ import type {
 import { START_WAIT_MS, sendTimeoutMs, UPLOAD_CHUNK_TIMEOUT_MS, type UploadFinishResult, type UploadStartResult } from '../../../shared/types.ts'
 import type { AgentEndpoint } from '../endpoints.ts'
 import { httpWire } from './http.ts'
-import type { LogQuery, PeerInviteBody, TeamAction, TeamAddPeersBody, Transport } from './index.ts'
+import type { LogQuery, PeerInviteBody, TeamAction, TeamAddPeersBody, TeamCreateBody, Transport } from './index.ts'
 import { wireErrorText, wireOk, type Wire } from './wire.ts'
 
 export class AgentTransport implements Transport {
@@ -297,6 +297,11 @@ export class AgentTransport implements Transport {
     // ★ The lead's PC dials the other PC and waits for it (up to 20 s there): the phone waits longer than that, or it would
     //   report a failure for an add that went through (codex review)
     return this.#call<{ ok: boolean; members: string[]; told?: boolean }>('POST', `/sessions/${encodeURIComponent(sessionId)}/team/peers`, { ...body }, 60_000)
+  }
+
+  teamCreate(sessionId: string, body: TeamCreateBody): Promise<{ ok: boolean; members: string[]; told?: boolean }> {
+    // ★ As above: the lead's PC asks every other PC at once (up to 20 s, and 10 s more to undo)
+    return this.#call<{ ok: boolean; members: string[]; told?: boolean }>('POST', `/sessions/${encodeURIComponent(sessionId)}/team/create`, { ...body }, 60_000)
   }
 
   // ⚠️ A POST without a body still sends `{}` (`readJsonBody` requires content-type)
